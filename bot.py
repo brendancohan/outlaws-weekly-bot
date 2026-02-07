@@ -437,8 +437,8 @@ class BossModal(discord.ui.Modal):
         max_length=10,
     )
     damage = discord.ui.TextInput(
-        label="Total damage (millions; decimals ok)",
-        placeholder="Example: 124.5 (124.5M) or 1534 (1.534B)",
+        label="Total damage (millions)",
+        placeholder="Examples: 124.5=124.5M | 1534=1.534B",
         required=True,
         max_length=8,
     )
@@ -448,6 +448,10 @@ class BossModal(discord.ui.Modal):
         self.week = week
         self.slot = slot
 
+    @staticmethod
+    def format_m_or_b(x_millions: float) -> str:
+        return f"{x_millions/1000:.3f}B" if x_millions >= 1000 else f"{x_millions:g}M"
+
     async def on_submit(self, interaction: discord.Interaction):
         if interaction.guild is None:
             await interaction.response.send_message("This command only works in a server.", ephemeral=True)
@@ -455,18 +459,36 @@ class BossModal(discord.ui.Modal):
 
         try:
             boss_level, hits, casualties, dmg = parse_boss_entry(
-                self.boss_level.value, self.hits.value, self.casualties.value, self.damage.value
+                self.boss_level.value,
+                self.hits.value,
+                self.casualties.value,
+                self.damage.value
             )
         except ValueError as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
 
-        await upsert_boss_entry(interaction.guild.id, self.week, interaction.user.id, self.slot, boss_level, hits, casualties, dmg)
-        await interaction.response.send_message(
-            f"✅ Saved **boss #{self.slot}** for **{self.week}** ({week_range_text(self.week)}).",
-            ephemeral=True
+        avg_m = dmg / hits  # hits validated 1-10
+
+        await upsert_boss_entry(
+            interaction.guild.id,
+            self.week,
+            interaction.user.id,
+            self.slot,
+            boss_level,
+            hits,
+            casualties,
+            dmg
         )
 
+        await interaction.response.send_message(
+            f"✅ Saved **boss #{self.slot}** for **{self.week}** ({week_range_text(self.week)}).\n"
+            f"You hit boss **{boss_level}** **{hits}** time(s) for **{self.format_m_or_b(dmg)}** total damage.\n"
+            f"Casualties: **{casualties}**. Average: **{self.format_m_or_b(avg_m)}** per hit.",
+            f"If any of this appears incorrect, run /resetmybosses and re-enter the info.",
+            ephemeral=True
+        )
+        
 
 # =========================
 # Commands
