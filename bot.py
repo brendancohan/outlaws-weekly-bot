@@ -414,8 +414,8 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
         await upsert_stats(interaction.guild.id, self.week, interaction.user.id, war_power_val, leadership_val, backup_val)
         await interaction.response.send_message(
             f"✅ Saved your **stats** for **{self.week}** ({week_range_text(self.week)}).\n"
-            f"You reported **{war_power:g}M** Species War Power.\n"
-            f"Leadership: **{leadership}** | Backup Minions: **{backup_minions}**.\n"
+            f"You reported **{war_power_val:g}M** Species War Power.\n"
+            f"Leadership: **{leadership_val}** | Backup Minions: **{backup_val}**.\n"
             f"⚠️ Make sure you're reporting **Species War** power (not MinSim).\n"
             f"Use **/resetmystats** if this is wrong.",
             ephemeral=True,
