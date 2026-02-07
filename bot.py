@@ -6,7 +6,7 @@ import asyncio
 from typing import Optional, List, Dict, Tuple, Literal
 from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta
-
+import traceback
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -412,7 +412,10 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
 
         await upsert_stats(interaction.guild.id, self.week, interaction.user.id, war_power_val, leadership_val, backup_val)
         await interaction.response.send_message(
-            f"✅ Saved your **stats** for **{self.week}** ({week_range_text(self.week)}).",
+            f"✅ Saved your **stats** for **{self.week}** ({week_range_text(self.week)}).\n",
+            f"You reported you have **{war_power}M** Species War Power.\n",
+            f"You also have **{leadership}** leadership and {backup_minions} backup minions.\n",
+            f"Make sure you're reporting SPECIES WAR power and not MINSIM power. **/resetmystats** if this is wrong.",
             ephemeral=True,
         )
 
@@ -500,7 +503,7 @@ class BossModal(discord.ui.Modal):
         await interaction.response.send_message(
             f"✅ Saved **boss #{self.slot}** for **{self.week}** ({week_range_text(self.week)}).\n"
             f"You hit boss **{boss_level}** **{hits}** time(s) for **{self.format_m_or_b(dmg)}** total damage.\n"
-            f"Casualties: **{casualties}**. Average: **{self.format_m_or_b(avg_m)}** per hit.",
+            f"Casualties: **{casualties}**. Average: **{self.format_m_or_b(avg_m)}** per hit.\n",
             f"If any of this appears incorrect, run **/resetmybosses** and re-enter the info.",
             ephemeral=True
         )
