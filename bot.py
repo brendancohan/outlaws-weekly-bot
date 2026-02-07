@@ -443,6 +443,22 @@ class BossModal(discord.ui.Modal):
         max_length=8,
     )
 
+    import traceback
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        print("ERROR in BossModal:", repr(error), flush=True)
+        print(traceback.format_exc(), flush=True)
+
+        msg = f"❌ Boss submission failed: `{type(error).__name__}`. Please try again or contact an officer."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except Exception:
+            pass
+
+    
     def __init__(self, week: str, slot: int):
         super().__init__(title=f"Weekly Boss Entry (Boss #{slot})")
         self.week = week
@@ -485,7 +501,7 @@ class BossModal(discord.ui.Modal):
             f"✅ Saved **boss #{self.slot}** for **{self.week}** ({week_range_text(self.week)}).\n"
             f"You hit boss **{boss_level}** **{hits}** time(s) for **{self.format_m_or_b(dmg)}** total damage.\n"
             f"Casualties: **{casualties}**. Average: **{self.format_m_or_b(avg_m)}** per hit.",
-            f"If any of this appears incorrect, run /resetmybosses and re-enter the info.",
+            f"If any of this appears incorrect, run **/resetmybosses** and re-enter the info.",
             ephemeral=True
         )
         
