@@ -686,6 +686,7 @@ class GameSubmissions(commands.Cog):
                 "- `/week status kind:[stats|boss|both]` — who is missing",
                 "- `/week remind kind:[stats|boss|both] [channel] [note]` — ping missing players",
                 "- `/week statsreport` — stats only sorted by power + missing list",
+                "- `/week dashboard` — at-a-glance weekly status board (missing + totals)",
                 "- `/week report` — totals by boss + player lines",
                 "- `/week export` — CSV export",
                 "- `/week wipe` — wipe week data",
