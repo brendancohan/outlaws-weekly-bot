@@ -105,6 +105,29 @@ def parse_float(name: str, s: str) -> float:
         raise ValueError(f"{name} must be a number (decimals allowed).")
 
 
+def parse_millions_with_suffix(name: str, s: str) -> float:
+    """
+    Accepts:
+      - "534"   -> 534.0 (millions)
+      - "534m"  -> 534.0 (millions)
+      - "1.234b"-> 1234.0 (millions)
+      - commas/spaces are ignored: "1,234" -> 1234.0
+    """
+    raw = str(s).strip().lower().replace(",", "")
+    mult = 1.0
+
+    if raw.endswith("b"):
+        mult = 1000.0
+        raw = raw[:-1].strip()
+    elif raw.endswith("m"):
+        mult = 1.0
+        raw = raw[:-1].strip()
+
+    try:
+        return float(raw) * mult
+    except Exception:
+        raise ValueError(f"{name} must be like 24.5, 534, 534m, or 1.234b.")
+
 def validate_boss(level: int) -> None:
     if not (MIN_BOSS_LEVEL <= level <= MAX_BOSS_LEVEL):
         raise ValueError(f"Boss level must be between {MIN_BOSS_LEVEL} and {MAX_BOSS_LEVEL}.")
@@ -323,6 +346,24 @@ async def get_week_boss_submitters(guild_id: int, week: str) -> set[int]:
     return {r[0] for r in rows}
 
 
+async def get_week_boss_totals(guild_id: int, week: str) -> list[tuple]:
+    """
+    Returns rows: (boss_level, total_hits, total_damage_millions)
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            """
+            SELECT boss_level, SUM(hits) as total_hits, SUM(damage_millions) as total_damage
+            FROM boss_entries
+            WHERE guild_id=? AND week_id=?
+            GROUP BY boss_level
+            ORDER BY boss_level ASC
+            """,
+            (guild_id, week),
+        ) as cur:
+            return await cur.fetchall()
+
+
 async def compute_expected_members(guild: discord.Guild, role_prefixes: list[str]) -> set[int]:
     """
     Expected submitters = members who have ANY role whose name starts with one of the prefixes.
@@ -358,7 +399,7 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
     casualties = parse_int("Casualties", casualties_text)
     validate_casualties(casualties)
 
-    damage = parse_float("Damage", damage_text)
+    damage = parse_millions_with_suffix("Damage", damage_text)
     validate_damage_millions(damage)
 
     return boss_level, hits, casualties, damage
@@ -371,7 +412,7 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
 class StatsModal(discord.ui.Modal, title="Weekly Stats"):
     war_power = discord.ui.TextInput(
         label="Species War Power (millions)",
-        placeholder="Example: 24.5 (24.5M)",
+        placeholder="Example: 24.5 or 24.5M",
         required=True,
         max_length=12,
     )
@@ -398,7 +439,7 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
             return
 
         try:
-            war_power_val = parse_float("Species war power", self.war_power.value)
+            war_power_val = parse_millions_with_suffix("Species war power", self.war_power.value)
             validate_war_power_millions(war_power_val)
 
             leadership_val = parse_int("Leadership", self.leadership.value)
@@ -442,8 +483,8 @@ class BossModal(discord.ui.Modal):
         max_length=10,
     )
     damage = discord.ui.TextInput(
-        label="Total damage (millions)",
-        placeholder="Examples: 124.5=124.5M | 1534=1.534B",
+        label="Total damage (millions or billions)",
+        placeholder="Examples: 124.5 | 1534 | 1.534b",
         required=True,
         max_length=8,
     )
@@ -674,6 +715,97 @@ class GameSubmissions(commands.Cog):
             ephemeral=True
         )
 
+
+    @week_group.command(name="dashboard", description="At-a-glance weekly status board (stats, bosses, missing, totals).")
+    @app_commands.describe(
+        week="Week ID like 2026-02-07 (Saturday start). Optional; defaults to current game week.",
+        post_to_channel="If true, post a non-ephemeral status message to this channel."
+    )
+    async def week_dashboard(self, interaction: discord.Interaction, week: Optional[str] = None, post_to_channel: bool = False):
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+            return
+        if not is_officer(interaction):
+            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
+            return
+
+        # Defer to avoid timeouts while fetching members / querying DB
+        await interaction.response.defer(ephemeral=not post_to_channel)
+
+        week = week or week_id_now()
+
+        # Expected roster (supports multiple prefixes if you implemented that)
+        try:
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
+            prefix_text = ", ".join(PLAYER_ROLE_PREFIXES)
+        except NameError:
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
+            prefix_text = PLAYER_ROLE_PREFIX
+
+        stats_submitters = await get_week_stats_submitters(interaction.guild.id, week)
+        boss_submitters = await get_week_boss_submitters(interaction.guild.id, week)
+
+        stats_missing = sorted(expected.difference(stats_submitters))
+        boss_missing = sorted(expected.difference(boss_submitters))
+
+        totals = await get_week_boss_totals(interaction.guild.id, week)
+
+        def chunk_mentions(ids: list[int], limit: int = 1600) -> list[str]:
+            chunks = []
+            buf = ""
+            for uid in ids:
+                m = f"<@{uid}> "
+                if len(buf) + len(m) > limit:
+                    chunks.append(buf.strip())
+                    buf = m
+                else:
+                    buf += m
+            if buf.strip():
+                chunks.append(buf.strip())
+            return chunks
+
+        lines = []
+        lines.append(f"📌 **Weekly Dashboard — {week}** ({week_range_text(week)})")
+        lines.append(f"Expected roster (role prefixes): **{prefix_text}*** — **{len(expected)}** members")
+        lines.append("")
+        lines.append(f"**Stats submitted:** {len(expected.intersection(stats_submitters))}/{len(expected)}  |  **Missing:** {len(stats_missing)}")
+
+        if stats_missing:
+            for i, ch in enumerate(chunk_mentions(stats_missing)):
+                lines.append(f"Missing stats{'' if i == 0 else ' (cont.)'}: {ch}")
+        else:
+            lines.append("✅ Missing stats: nobody")
+
+        lines.append("")
+        lines.append(f"**Boss submitted:** {len(expected.intersection(boss_submitters))}/{len(expected)}  |  **Missing:** {len(boss_missing)}")
+
+        if boss_missing:
+            for i, ch in enumerate(chunk_mentions(boss_missing)):
+                lines.append(f"Missing bosses{'' if i == 0 else ' (cont.)'}: {ch}")
+        else:
+            lines.append("✅ Missing bosses: nobody")
+
+        lines.append("")
+        lines.append("**Boss totals (this week):**")
+
+        if not totals:
+            lines.append("_No boss entries yet._")
+        else:
+            for boss_level, total_hits, total_damage in totals:
+                dmg_m = float(total_damage or 0.0)
+                dmg_str = f"{dmg_m/1000:.3f}B" if dmg_m >= 1000 else f"{dmg_m:g}M"
+                lines.append(f"- Boss **{boss_level}** — hits **{int(total_hits or 0)}**, damage **{dmg_str}**")
+
+        text = "\n".join(lines)
+
+        # If too long, send as a file
+        if len(text) > 1900:
+            data = text.encode("utf-8")
+            file = discord.File(fp=io.BytesIO(data), filename=f"dashboard_{week}.txt")
+            await interaction.followup.send("Dashboard is long — attaching as a file:", file=file, ephemeral=not post_to_channel)
+        else:
+            await interaction.followup.send(text, ephemeral=not post_to_channel)
+    
     
     @week_group.command(name="status", description="Show who has submitted vs missing (stats/boss/both).")
     @app_commands.describe(
