@@ -6,6 +6,8 @@ import asyncio
 from typing import Optional, List, Dict, Tuple
 from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta
+from dotenv import load_dotenv
+load_dotenv()
 
 import discord
 from discord import app_commands
