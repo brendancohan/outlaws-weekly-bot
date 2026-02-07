@@ -602,7 +602,75 @@ class GameSubmissions(commands.Cog):
             ephemeral=True
         )
 
-@week_group.command(name="statsreport", description="Show weekly stats sorted by power, plus missing stats.")
+    
+    @week_group.command(name="status", description="Show who has submitted vs missing (stats/boss/both).")
+    @app_commands.describe(
+        kind="Which requirement to check: stats, boss, or both",
+        week="Week ID like 2026-02-07 (Saturday start). Optional; defaults to current game week."
+    )
+    async def week_status(self, interaction: discord.Interaction, kind: str, week: Optional[str] = None):
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+            return
+        if not is_officer(interaction):
+            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
+            return
+
+        kind = kind.lower().strip()
+        if kind not in ("stats", "boss", "both"):
+            await interaction.response.send_message("❌ kind must be one of: stats, boss, both", ephemeral=True)
+            return
+
+        week = week or week_id_now()
+
+        try:
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
+        except ValueError as e:
+            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            return
+
+        stats_submitters = await get_week_stats_submitters(interaction.guild.id, week)
+        boss_submitters = await get_week_boss_submitters(interaction.guild.id, week)
+
+        if kind == "stats":
+            submitted = expected.intersection(stats_submitters)
+        elif kind == "boss":
+            submitted = expected.intersection(boss_submitters)
+        else:
+            submitted = expected.intersection(stats_submitters).intersection(boss_submitters)
+
+        missing = sorted(expected.difference(submitted))
+
+        header = (
+            f"**Week Status ({kind}): {week}** ({week_range_text(week)})\n"
+            f"Expected (roles `{PLAYER_ROLE_PREFIX}*`): **{len(expected)}**\n"
+            f"Submitted ({kind}): **{len(submitted)}**\n"
+            f"Missing ({kind}): **{len(missing)}**"
+        )
+
+        if not missing:
+            await interaction.response.send_message(header + "\n✅ Nobody is missing.", ephemeral=True)
+            return
+
+        # chunk mentions
+        chunks: List[str] = []
+        chunk = ""
+        for uid in missing:
+            mention = f"<@{uid}> "
+            if len(chunk) + len(mention) > 1700:
+                chunks.append(chunk.strip())
+                chunk = mention
+            else:
+                chunk += mention
+        if chunk.strip():
+            chunks.append(chunk.strip())
+
+        await interaction.response.send_message(header + "\n\n**Missing:**\n" + chunks[0], ephemeral=True)
+        for extra in chunks[1:]:
+            await interaction.followup.send(extra, ephemeral=True)
+
+
+    @week_group.command(name="statsreport", description="Show weekly stats sorted by power, plus missing stats.")
 @app_commands.describe(week="Week ID like 2026-02-07 (Saturday start). Optional; defaults to current game week.")
 async def week_statsreport(self, interaction: discord.Interaction, week: Optional[str] = None):
     if interaction.guild is None:
@@ -675,73 +743,8 @@ async def week_statsreport(self, interaction: discord.Interaction, week: Optiona
     else:
         await interaction.response.send_message(text, ephemeral=True)
 
+
     
-    @week_group.command(name="status", description="Show who has submitted vs missing (stats/boss/both).")
-    @app_commands.describe(
-        kind="Which requirement to check: stats, boss, or both",
-        week="Week ID like 2026-02-07 (Saturday start). Optional; defaults to current game week."
-    )
-    async def week_status(self, interaction: discord.Interaction, kind: str, week: Optional[str] = None):
-        if interaction.guild is None:
-            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
-            return
-        if not is_officer(interaction):
-            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
-            return
-
-        kind = kind.lower().strip()
-        if kind not in ("stats", "boss", "both"):
-            await interaction.response.send_message("❌ kind must be one of: stats, boss, both", ephemeral=True)
-            return
-
-        week = week or week_id_now()
-
-        try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
-        except ValueError as e:
-            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
-            return
-
-        stats_submitters = await get_week_stats_submitters(interaction.guild.id, week)
-        boss_submitters = await get_week_boss_submitters(interaction.guild.id, week)
-
-        if kind == "stats":
-            submitted = expected.intersection(stats_submitters)
-        elif kind == "boss":
-            submitted = expected.intersection(boss_submitters)
-        else:
-            submitted = expected.intersection(stats_submitters).intersection(boss_submitters)
-
-        missing = sorted(expected.difference(submitted))
-
-        header = (
-            f"**Week Status ({kind}): {week}** ({week_range_text(week)})\n"
-            f"Expected (roles `{PLAYER_ROLE_PREFIX}*`): **{len(expected)}**\n"
-            f"Submitted ({kind}): **{len(submitted)}**\n"
-            f"Missing ({kind}): **{len(missing)}**"
-        )
-
-        if not missing:
-            await interaction.response.send_message(header + "\n✅ Nobody is missing.", ephemeral=True)
-            return
-
-        # chunk mentions
-        chunks: List[str] = []
-        chunk = ""
-        for uid in missing:
-            mention = f"<@{uid}> "
-            if len(chunk) + len(mention) > 1700:
-                chunks.append(chunk.strip())
-                chunk = mention
-            else:
-                chunk += mention
-        if chunk.strip():
-            chunks.append(chunk.strip())
-
-        await interaction.response.send_message(header + "\n\n**Missing:**\n" + chunks[0], ephemeral=True)
-        for extra in chunks[1:]:
-            await interaction.followup.send(extra, ephemeral=True)
-
     @week_group.command(name="remind", description="Ping missing players to submit (stats/boss/both).")
     @app_commands.describe(
         kind="Which requirement to remind: stats, boss, or both",
