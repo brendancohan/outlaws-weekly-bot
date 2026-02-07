@@ -389,7 +389,7 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
 
     import traceback
 
-    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+    async def stats_on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         print("ERROR in StatsModal:", repr(error), flush=True)
         print(traceback.format_exc(), flush=True)
 
