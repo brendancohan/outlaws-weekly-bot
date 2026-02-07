@@ -369,7 +369,7 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
 # =========================
 class StatsModal(discord.ui.Modal, title="Weekly Stats"):
     war_power = discord.ui.TextInput(
-        label="Species War Power (in millions) - NOT MIN SIM",
+        label="Species War Power (in millions) - NOT MINSIM",
         placeholder="Example: 24.5 (24.5M)",
         required=True,
         max_length=12,
@@ -438,7 +438,7 @@ class BossModal(discord.ui.Modal):
     )
     damage = discord.ui.TextInput(
         label="Total damage (millions; decimals ok)",
-        placeholder="Example: 124.5 (means 124.5M) or 1534 (means 1.534B)",
+        placeholder="Example: 124.5 (124.5M) or 1534 (1.534B)",
         required=True,
         max_length=8,
     )
