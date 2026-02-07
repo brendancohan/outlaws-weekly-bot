@@ -38,6 +38,9 @@ MIN_HITS = 1
 MAX_HITS = 10
 MIN_DAMAGE_MILLIONS = 2.0
 MAX_DAMAGE_MILLIONS = 9999.9
+MIN_WAR_POWER_MILLIONS = 1.0
+MAX_WAR_POWER_MILLIONS = 100.0
+
 
 # Stats constraints
 MAX_LEADERSHIP = 5000
@@ -117,6 +120,11 @@ def validate_damage_millions(dmg: float) -> None:
     if not (MIN_DAMAGE_MILLIONS <= dmg <= MAX_DAMAGE_MILLIONS):
         raise ValueError(f"Damage (in millions) must be between {MIN_DAMAGE_MILLIONS:g} and {MAX_DAMAGE_MILLIONS:g}.")
 
+def validate_war_power_millions(x: float) -> None:
+    if not (MIN_WAR_POWER_MILLIONS <= x <= MAX_WAR_POWER_MILLIONS):
+        raise ValueError(
+            f"Species War Power must be between {MIN_WAR_POWER_MILLIONS:g} and {MAX_WAR_POWER_MILLIONS:g} million."
+        )
 
 def validate_leadership(x: int) -> None:
     if not (0 <= x <= MAX_LEADERSHIP):
@@ -146,7 +154,7 @@ CREATE TABLE IF NOT EXISTS weekly_stats (
   guild_id INTEGER NOT NULL,
   week_id TEXT NOT NULL,
   user_id INTEGER NOT NULL,
-  war_power INTEGER NOT NULL,
+  war_power REAL NOT NULL,
   leadership INTEGER NOT NULL,
   backup_minions INTEGER NOT NULL,
   updated_ts INTEGER NOT NULL,
@@ -180,7 +188,7 @@ async def init_db():
         await db.commit()
 
 
-async def upsert_stats(guild_id: int, week: str, user_id: int, war_power: int, leadership: int, backup_minions: int):
+async def upsert_stats(guild_id: int, week: str, user_id: int, war_power: float, leadership: int, backup_minions: int):
     ts = now_ts()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -330,8 +338,8 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
 # =========================
 class StatsModal(discord.ui.Modal, title="Weekly Stats"):
     war_power = discord.ui.TextInput(
-        label="Species War Power",
-        placeholder="Example: 1234567",
+        label="Species War Power (millions)",
+        placeholder="Example: 24.5 (24.5M)",
         required=True,
         max_length=12,
     )
@@ -358,9 +366,8 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
             return
 
         try:
-            war_power_val = parse_int("Species war power", self.war_power.value)
-            if war_power_val < 0:
-                raise ValueError("Species war power must be 0 or higher.")
+            war_power_val = parse_float("Species war power", self.war_power.value)
+            validate_war_power_millions(war_power_val)
 
             leadership_val = parse_int("Leadership", self.leadership.value)
             validate_leadership(leadership_val)
@@ -493,7 +500,7 @@ class GameSubmissions(commands.Cog):
         lines = [f"**Your submission — {week} ({week_range_text(week)})**"]
         if stats:
             war_power, leadership, backup = stats
-            lines.append(f"Stats: power **{war_power}**, leadership **{leadership}**, backup minions **{backup}**")
+            lines.append(f"Stats: power **{float(war_power):g}M**, leadership **{leadership}**, backup minions **{backup}**")
         else:
             lines.append("Stats: *(not submitted yet — run `/swstats`)*")
 
@@ -841,7 +848,7 @@ class GameSubmissions(commands.Cog):
         writer = csv.writer(output)
         writer.writerow([
             "week_id", "week_range", "user_id", "user_mention",
-            "war_power", "leadership", "backup_minions",
+            "war_power_millions", "leadership", "backup_minions",
             "slot", "boss_level", "hits", "casualties", "damage_millions"
         ])
 
