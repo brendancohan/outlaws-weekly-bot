@@ -441,7 +441,7 @@ class GameSubmissions(commands.Cog):
         self.bot = bot_
 
     # -------- Player commands --------
-    @app_commands.command(name="stats", description="Submit your weekly stats (power, leadership, backup minions).")
+    @app_commands.command(name="swstats", description="Submit your weekly stats (power, leadership, backup minions).")
     async def stats(self, interaction: discord.Interaction):
         if interaction.guild is None:
             await interaction.response.send_message("This command only works in a server.", ephemeral=True)
@@ -495,7 +495,7 @@ class GameSubmissions(commands.Cog):
             war_power, leadership, backup = stats
             lines.append(f"Stats: power **{war_power}**, leadership **{leadership}**, backup minions **{backup}**")
         else:
-            lines.append("Stats: *(not submitted yet — run `/stats`)*")
+            lines.append("Stats: *(not submitted yet — run `/swstats`)*")
 
         if bosses:
             for slot, boss, hits, cas, dmg in bosses:
@@ -516,7 +516,7 @@ class GameSubmissions(commands.Cog):
             await interaction.response.send_message("You don’t have stats saved for this week.", ephemeral=True)
             return
         await clear_user_stats(interaction.guild.id, week, interaction.user.id)
-        await interaction.response.send_message("✅ Cleared your weekly stats. Run `/stats` to re-enter.", ephemeral=True)
+        await interaction.response.send_message("✅ Cleared your weekly stats. Run `/swstats` to re-enter.", ephemeral=True)
 
     @app_commands.command(name="resetmybosses", description="Erase your boss entries for the current week.")
     async def resetmybosses(self, interaction: discord.Interaction):
@@ -536,7 +536,7 @@ class GameSubmissions(commands.Cog):
         week = week_id_now()
         lines = [
             "**Player commands**",
-            f"- `/stats` — submit weekly stats (power, leadership, backup minions) for **{week}** ({week_range_text(week)})",
+            f"- `/swstats` — submit weekly stats (power, leadership, backup minions) for **{week}** ({week_range_text(week)})",
             f"- `/boss` — submit boss entry (run up to 2 times; use `slot:` to overwrite)",
             f"- `/mysubmission` — view what you’ve submitted this week",
             f"- `/resetmystats` — clear your stats this week",
@@ -688,13 +688,13 @@ class GameSubmissions(commands.Cog):
 
         if kind == "stats":
             submitted = expected.intersection(stats_submitters)
-            prompt = "Please run **/stats**"
+            prompt = "Please run **/swstats**"
         elif kind == "boss":
             submitted = expected.intersection(boss_submitters)
             prompt = "Please run **/boss** (up to 2 entries)"
         else:
             submitted = expected.intersection(stats_submitters).intersection(boss_submitters)
-            prompt = "Please run **/stats** and **/boss**"
+            prompt = "Please run **/swstats** and **/boss**"
 
         missing = sorted(expected.difference(submitted))
 
