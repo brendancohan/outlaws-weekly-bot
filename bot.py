@@ -387,20 +387,6 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
         max_length=4,
     )
 
-    import traceback
-
-    async def stats_on_error(self, interaction: discord.Interaction, error: Exception) -> None:
-        print("ERROR in StatsModal:", repr(error), flush=True)
-        print(traceback.format_exc(), flush=True)
-
-        msg = f"❌ Stat submission failed: `{type(error).__name__}`. Please try again or contact an officer."
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(msg, ephemeral=True)
-            else:
-                await interaction.response.send_message(msg, ephemeral=True)
-        except Exception:
-            pass
 
     def __init__(self, week: str):
         super().__init__()
@@ -427,10 +413,11 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
 
         await upsert_stats(interaction.guild.id, self.week, interaction.user.id, war_power_val, leadership_val, backup_val)
         await interaction.response.send_message(
-            f"✅ Saved your **stats** for **{self.week}** ({week_range_text(self.week)}).\n",
-            f"You reported you have **{war_power}M** Species War Power.\n",
-            f"You also have **{leadership}** leadership and {backup_minions} backup minions.\n",
-            f"Make sure you're reporting SPECIES WAR power and not MINSIM power. **/resetmystats** if this is wrong.",
+            f"✅ Saved your **stats** for **{self.week}** ({week_range_text(self.week)}).\n"
+            f"You reported **{war_power:g}M** Species War Power.\n"
+            f"Leadership: **{leadership}** | Backup Minions: **{backup_minions}**.\n"
+            f"⚠️ Make sure you're reporting **Species War** power (not MinSim).\n"
+            f"Use **/resetmystats** if this is wrong.",
             ephemeral=True,
         )
 
