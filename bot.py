@@ -438,7 +438,7 @@ class BossModal(discord.ui.Modal):
     )
     damage = discord.ui.TextInput(
         label="Total damage (millions; decimals ok)",
-        placeholder="Example: 24.5 (24.5M) or 534 (534M)",
+        placeholder="Example: 124.5 (means 124.5M) or 1534 (means 1.534B)",
         required=True,
         max_length=8,
     )
