@@ -369,7 +369,7 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
 # =========================
 class StatsModal(discord.ui.Modal, title="Weekly Stats"):
     war_power = discord.ui.TextInput(
-        label="Species War Power (millions)",
+        label="Species War Power (in millions) - NOT Min Sim!",
         placeholder="Example: 24.5 (24.5M)",
         required=True,
         max_length=12,
@@ -419,7 +419,7 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
 
 class BossModal(discord.ui.Modal):
     boss_level = discord.ui.TextInput(
-        label="Boss level (20-24)",
+        label="Boss level (18-24)",
         placeholder="Example: 24",
         required=True,
         max_length=2,
