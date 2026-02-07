@@ -484,8 +484,26 @@ class GameSubmissions(commands.Cog):
         if interaction.guild is None:
             await interaction.response.send_message("This command only works in a server.", ephemeral=True)
             return
-        week = week_id_now()
-        await interaction.response.send_modal(StatsModal(week=week))
+
+        try:
+            week = week_id_now()
+
+            # Opening a modal should be instant, but if anything is flaky,
+            # defer first so Discord doesn't time out.
+            await interaction.response.send_modal(StatsModal(week=week))
+
+        except Exception as e:
+            # If something goes wrong before we respond, Discord shows "did not respond".
+            # This ensures the user gets a message and you get a log.
+            try:
+                if not interaction.response.is_done():
+                    await interaction.response.send_message(f"❌ Error starting /swstats: `{type(e).__name__}`", ephemeral=True)
+                else:
+                    await interaction.followup.send(f"❌ Error starting /swstats: `{type(e).__name__}`", ephemeral=True)
+            except Exception:
+                pass
+            print("ERROR in /swstats:", repr(e))
+            raise
 
     @app_commands.command(name="boss", description="Submit a boss entry for the current week (up to 2 bosses).")
     @app_commands.describe(slot="Optional: 1 or 2. If omitted, fills the next available slot.")
@@ -997,6 +1015,15 @@ class GameSubmissions(commands.Cog):
             f"✅ Wiped **{cur1.rowcount}** boss entry row(s) and **{cur2.rowcount}** stats row(s) for **{week}**.",
             ephemeral=True
         )
+
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    print("App command error:", repr(error))
+    if interaction.response.is_done():
+        await interaction.followup.send(f"❌ Command error: `{type(error).__name__}`", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"❌ Command error: `{type(error).__name__}`", ephemeral=True)
+
 
 
 @bot.event
