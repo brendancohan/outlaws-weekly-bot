@@ -369,7 +369,11 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
 # =========================
 class StatsModal(discord.ui.Modal, title="Weekly Stats"):
     war_power = discord.ui.TextInput(
+<<<<<<< HEAD
         label="Species War Power (in millions) - NOT MINSIM",
+=======
+        label="Species War Power (in millions)",
+>>>>>>> parent of a61ecb2 (Update bot.py)
         placeholder="Example: 24.5 (24.5M)",
         required=True,
         max_length=12,
