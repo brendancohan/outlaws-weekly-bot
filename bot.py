@@ -387,6 +387,21 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
         max_length=4,
     )
 
+    import traceback
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        print("ERROR in StatsModal:", repr(error), flush=True)
+        print(traceback.format_exc(), flush=True)
+
+        msg = f"❌ Stat submission failed: `{type(error).__name__}`. Please try again or contact an officer."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except Exception:
+            pass
+
     def __init__(self, week: str):
         super().__init__()
         self.week = week
