@@ -26,7 +26,11 @@ except Exception:
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 DB_PATH = os.getenv("DB_PATH", "submissions.db").strip()
 
-PLAYER_ROLE_PREFIX = os.getenv("PLAYER_ROLE_PREFIX", "Vanguard-B").strip()
+PLAYER_ROLE_PREFIXES = [
+    p.strip() for p in os.getenv("PLAYER_ROLE_PREFIXES", "Vanguard-B").split(",")
+    if p.strip()
+]
+
 OFFICER_ROLE_NAME = os.getenv("OFFICER_ROLE_NAME", "Outlaws Managers").strip()
 
 TZ = ZoneInfo("America/Chicago")
@@ -319,10 +323,19 @@ async def get_week_boss_submitters(guild_id: int, week: str) -> set[int]:
     return {r[0] for r in rows}
 
 
-async def compute_expected_members(guild: discord.Guild, role_prefix: str) -> set[int]:
-    matching_roles = [r for r in guild.roles if r.name.lower().startswith(role_prefix.lower())]
+async def compute_expected_members(guild: discord.Guild, role_prefixes: list[str]) -> set[int]:
+    """
+    Expected submitters = members who have ANY role whose name starts with one of the prefixes.
+    """
+    prefixes_lower = [p.lower() for p in role_prefixes]
+
+    matching_roles = [
+        r for r in guild.roles
+        if any(r.name.lower().startswith(p) for p in prefixes_lower)
+    ]
+
     if not matching_roles:
-        raise ValueError(f"No roles found with prefix `{role_prefix}`.")
+        raise ValueError(f"No roles found matching prefixes: {', '.join(role_prefixes)}")
 
     expected: set[int] = set()
     async for member in guild.fetch_members(limit=None):
@@ -330,7 +343,9 @@ async def compute_expected_members(guild: discord.Guild, role_prefix: str) -> se
             continue
         if any(role in member.roles for role in matching_roles):
             expected.add(member.id)
+
     return expected
+
 
 
 def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damage_text: str) -> Tuple[int, int, int, float]:
@@ -624,7 +639,7 @@ class GameSubmissions(commands.Cog):
         week = week or week_id_now()
 
         try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
         except ValueError as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
@@ -643,7 +658,7 @@ class GameSubmissions(commands.Cog):
 
         header = (
             f"**Week Status ({kind}): {week}** ({week_range_text(week)})\n"
-            f"Expected (roles `{PLAYER_ROLE_PREFIX}*`): **{len(expected)}**\n"
+            f"Expected (roles `{PLAYER_ROLE_PREFIXES}*`): **{len(expected)}**\n"
             f"Submitted ({kind}): **{len(submitted)}**\n"
             f"Missing ({kind}): **{len(missing)}**"
         )
@@ -683,7 +698,7 @@ class GameSubmissions(commands.Cog):
 
         # Expected roster (based on Vanguard-B* roles)
         try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
         except ValueError as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
@@ -777,7 +792,7 @@ class GameSubmissions(commands.Cog):
             return
 
         try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
         except ValueError as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
