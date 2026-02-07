@@ -669,80 +669,78 @@ class GameSubmissions(commands.Cog):
         for extra in chunks[1:]:
             await interaction.followup.send(extra, ephemeral=True)
 
-
     @week_group.command(name="statsreport", description="Show weekly stats sorted by power, plus missing stats.")
-@app_commands.describe(week="Week ID like 2026-02-07 (Saturday start). Optional; defaults to current game week.")
-async def week_statsreport(self, interaction: discord.Interaction, week: Optional[str] = None):
-    if interaction.guild is None:
-        await interaction.response.send_message("This command only works in a server.", ephemeral=True)
-        return
-    if not is_officer(interaction):
-        await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
-        return
+    @app_commands.describe(week="Week ID like 2026-02-07 (Saturday start). Optional; defaults to current game week.")
+    async def week_statsreport(self, interaction: discord.Interaction, week: Optional[str] = None):
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+            return
+        if not is_officer(interaction):
+            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
+            return
 
-    week = week or week_id_now()
+        week = week or week_id_now()
 
-    # Expected roster (based on Vanguard-B* roles)
-    try:
-        expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
-    except ValueError as e:
-        await interaction.response.send_message(f"❌ {e}", ephemeral=True)
-        return
+        # Expected roster (based on Vanguard-B* roles)
+        try:
+            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
+        except ValueError as e:
+            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            return
 
-    # Pull stats rows + sort by war power descending
-    rows = await get_week_stats_rows(interaction.guild.id, week)
-    # rows: (user_id, war_power, leadership, backup_minions, updated_ts)
-    rows_sorted = sorted(rows, key=lambda r: float(r[1]), reverse=True)
+        # Pull stats rows + sort by war power descending
+        rows = await get_week_stats_rows(interaction.guild.id, week)
+        # rows: (user_id, war_power, leadership, backup_minions, updated_ts)
+        rows_sorted = sorted(rows, key=lambda r: float(r[1]), reverse=True)
 
-    submitted_ids = {r[0] for r in rows_sorted}
-    missing_ids = sorted(expected.difference(submitted_ids))
+        submitted_ids = {r[0] for r in rows_sorted}
+        missing_ids = sorted(expected.difference(submitted_ids))
 
-    lines: List[str] = []
-    lines.append(f"**Stats Report: {week}** ({week_range_text(week)})")
-    lines.append(f"Submitted stats: **{len(submitted_ids)}** / Expected: **{len(expected)}**")
-    lines.append("")
+        lines: List[str] = []
+        lines.append(f"**Stats Report: {week}** ({week_range_text(week)})")
+        lines.append(f"Submitted stats: **{len(submitted_ids)}** / Expected: **{len(expected)}**")
+        lines.append("")
 
-    if not rows_sorted:
-        lines.append("_No stats submitted yet._")
-    else:
-        lines.append("**By Power (desc):**")
-        for user_id, war_power, leadership, backup_minions, _ts in rows_sorted:
-            lines.append(
-                f"- <@{user_id}> — power **{float(war_power):g}M**, leadership **{int(leadership)}**, backup **{int(backup_minions)}**"
-            )
+        if not rows_sorted:
+            lines.append("_No stats submitted yet._")
+        else:
+            lines.append("**By Power (desc):**")
+            for user_id, war_power, leadership, backup_minions, _ts in rows_sorted:
+                lines.append(
+                    f"- <@{user_id}> — power **{float(war_power):g}M**, leadership **{int(leadership)}**, backup **{int(backup_minions)}**"
+                )
 
-    # Add missing section
-    lines.append("")
-    if not missing_ids:
-        lines.append("✅ **Missing stats:** nobody")
-    else:
-        lines.append(f"❗ **Missing stats ({len(missing_ids)}):**")
-        # Mention chunking for Discord message limits
-        mention_line = ""
-        for uid in missing_ids:
-            m = f"<@{uid}> "
-            if len(mention_line) + len(m) > 1700:
+        # Add missing section
+        lines.append("")
+        if not missing_ids:
+            lines.append("✅ **Missing stats:** nobody")
+        else:
+            lines.append(f"❗ **Missing stats ({len(missing_ids)}):**")
+            # Mention chunking for Discord message limits
+            mention_line = ""
+            for uid in missing_ids:
+                m = f"<@{uid}> "
+                if len(mention_line) + len(m) > 1700:
+                    lines.append(mention_line.strip())
+                    mention_line = m
+                else:
+                    mention_line += m
+            if mention_line.strip():
                 lines.append(mention_line.strip())
-                mention_line = m
-            else:
-                mention_line += m
-        if mention_line.strip():
-            lines.append(mention_line.strip())
 
-    text = "\n".join(lines)
+        text = "\n".join(lines)
 
-    # If too long, fall back to an attached text file
-    if len(text) > 1900:
-        data = text.encode("utf-8")
-        file = discord.File(fp=io.BytesIO(data), filename=f"statsreport_{week}.txt")
-        await interaction.response.send_message(
-            f"Stats report is long — attaching as a file for **{week}** ({week_range_text(week)}).",
-            file=file,
-            ephemeral=True,
-        )
-    else:
-        await interaction.response.send_message(text, ephemeral=True)
-
+        # If too long, fall back to an attached text file
+        if len(text) > 1900:
+            data = text.encode("utf-8")
+            file = discord.File(fp=io.BytesIO(data), filename=f"statsreport_{week}.txt")
+            await interaction.response.send_message(
+                f"Stats report is long — attaching as a file for **{week}** ({week_range_text(week)}).",
+                file=file,
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
 
     
     @week_group.command(name="remind", description="Ping missing players to submit (stats/boss/both).")
