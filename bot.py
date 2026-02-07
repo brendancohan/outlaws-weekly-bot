@@ -367,26 +367,26 @@ def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damag
 # =========================
 # UI: Modals
 # =========================
+
 class StatsModal(discord.ui.Modal, title="Weekly Stats"):
     war_power = discord.ui.TextInput(
-        label="Species War Power (in millions)",
+        label="Species War Power (millions)",
         placeholder="Example: 24.5 (24.5M)",
         required=True,
         max_length=12,
     )
     leadership = discord.ui.TextInput(
-        label="Leadership (0–5000)",
+        label="Leadership (0-5000)",
         placeholder="Example: 3200",
         required=True,
         max_length=4,
     )
     backup_minions = discord.ui.TextInput(
-        label="Backup Minions (0–5000)",
+        label="Backup Minions (0-5000)",
         placeholder="Example: 1500",
         required=True,
         max_length=4,
     )
-
 
     def __init__(self, week: str):
         super().__init__()
@@ -448,22 +448,6 @@ class BossModal(discord.ui.Modal):
         max_length=8,
     )
 
-    import traceback
-
-    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
-        print("ERROR in BossModal:", repr(error), flush=True)
-        print(traceback.format_exc(), flush=True)
-
-        msg = f"❌ Boss submission failed: `{type(error).__name__}`. Please try again or contact an officer."
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(msg, ephemeral=True)
-            else:
-                await interaction.response.send_message(msg, ephemeral=True)
-        except Exception:
-            pass
-
-    
     def __init__(self, week: str, slot: int):
         super().__init__(title=f"Weekly Boss Entry (Boss #{slot})")
         self.week = week
@@ -472,6 +456,18 @@ class BossModal(discord.ui.Modal):
     @staticmethod
     def format_m_or_b(x_millions: float) -> str:
         return f"{x_millions/1000:.3f}B" if x_millions >= 1000 else f"{x_millions:g}M"
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        print("ERROR in BossModal:", repr(error), flush=True)
+        print(traceback.format_exc(), flush=True)
+        msg = f"❌ Boss submission failed: `{type(error).__name__}`. Please try again or contact an officer."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except Exception:
+            pass
 
     async def on_submit(self, interaction: discord.Interaction):
         if interaction.guild is None:
@@ -505,7 +501,7 @@ class BossModal(discord.ui.Modal):
         await interaction.response.send_message(
             f"✅ Saved **boss #{self.slot}** for **{self.week}** ({week_range_text(self.week)}).\n"
             f"You hit boss **{boss_level}** **{hits}** time(s) for **{self.format_m_or_b(dmg)}** total damage.\n"
-            f"Casualties: **{casualties}**. Average: **{self.format_m_or_b(avg_m)}** per hit.\n",
+            f"Casualties: **{casualties}**. Average: **{self.format_m_or_b(avg_m)}** per hit.\n"
             f"If any of this appears incorrect, run **/resetmybosses** and re-enter the info.",
             ephemeral=True
         )
