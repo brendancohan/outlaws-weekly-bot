@@ -32,7 +32,7 @@ OFFICER_ROLE_NAME = os.getenv("OFFICER_ROLE_NAME", "Outlaws Managers").strip()
 TZ = ZoneInfo("America/Chicago")
 
 # Boss constraints
-MIN_BOSS_LEVEL = 20
+MIN_BOSS_LEVEL = 18
 MAX_BOSS_LEVEL = 24
 MIN_HITS = 1
 MAX_HITS = 10
