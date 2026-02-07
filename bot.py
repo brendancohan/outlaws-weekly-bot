@@ -861,7 +861,6 @@ async def on_ready():
 async def setup():
     cog = GameSubmissions(bot)
     await bot.add_cog(cog)
-    bot.tree.add_command(cog.week_group)
 
 
 async def main():
