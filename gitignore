@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local DB files
+*.db
+
+# OS junk
+.DS_Store
+Thumbs.db
