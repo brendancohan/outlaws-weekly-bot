@@ -173,6 +173,40 @@ def is_officer(interaction: discord.Interaction) -> bool:
     return any(r.name == OFFICER_ROLE_NAME for r in member.roles)
 
 
+
+def user_label(guild: Optional[discord.Guild], user_id: int) -> str:
+    """
+    Friendly display for reports: **DisplayName** (<@id>).
+    Falls back to mention only if the member isn't cached.
+    """
+    if guild is None:
+        return f"<@{user_id}>"
+    m = guild.get_member(user_id)
+    if m is None:
+        return f"<@{user_id}>"
+    # Escape markdown a bit (basic) by replacing asterisks
+    name = (m.display_name or m.name).replace("*", "")
+    return f"**{name}** (<@{user_id}>)"
+
+
+async def get_stats_original(guild_id: int, week: str, user_id: int) -> Optional[tuple]:
+    """
+    First recorded /swstats submission for the week.
+    Returns: (war_power, leadership, backup_minions, submitted_ts)
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            """
+            SELECT war_power, leadership, backup_minions, submitted_ts
+            FROM weekly_stats_history
+            WHERE guild_id=? AND week_id=? AND user_id=?
+            ORDER BY submitted_ts ASC
+            LIMIT 1
+            """,
+            (guild_id, week, user_id),
+        ) as cur:
+            return await cur.fetchone()
+
 # =========================
 # Database
 # =========================
@@ -187,6 +221,20 @@ CREATE TABLE IF NOT EXISTS weekly_stats (
   updated_ts INTEGER NOT NULL,
   PRIMARY KEY (guild_id, week_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS weekly_stats_history (
+  guild_id INTEGER NOT NULL,
+  week_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  war_power REAL NOT NULL,
+  leadership INTEGER NOT NULL,
+  backup_minions INTEGER NOT NULL,
+  submitted_ts INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stats_hist_week_user
+ON weekly_stats_history (guild_id, week_id, user_id, submitted_ts);
+
 
 CREATE TABLE IF NOT EXISTS boss_entries (
   guild_id INTEGER NOT NULL,
@@ -218,6 +266,15 @@ async def init_db():
 async def upsert_stats(guild_id: int, week: str, user_id: int, war_power: float, leadership: int, backup_minions: int):
     ts = now_ts()
     async with aiosqlite.connect(DB_PATH) as db:
+        # Record every submission for "original vs current" comparisons
+        await db.execute(
+            """
+            INSERT INTO weekly_stats_history (guild_id, week_id, user_id, war_power, leadership, backup_minions, submitted_ts)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (guild_id, week, user_id, war_power, leadership, backup_minions, ts),
+        )
+
         await db.execute(
             """
             INSERT INTO weekly_stats (guild_id, week_id, user_id, war_power, leadership, backup_minions, updated_ts)
@@ -641,6 +698,83 @@ class GameSubmissions(commands.Cog):
 
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
+
+    @app_commands.command(name="swstatscompare", description="Compare your swstats vs prior week or a specified week.")
+    @app_commands.describe(
+        week="Base week to compare from (YYYY-MM-DD Saturday start). Optional; defaults to current game week.",
+        compare_week="Week to compare against. Optional; defaults to the prior game week.",
+        include_original="If true, also compare your original vs current submission for the base week (only available after history tracking was added)."
+    )
+    async def swstatscompare(
+        self,
+        interaction: discord.Interaction,
+        week: Optional[str] = None,
+        compare_week: Optional[str] = None,
+        include_original: bool = False,
+    ):
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        base_week = week or week_id_now()
+
+        if compare_week is None:
+            try:
+                base_date = datetime.fromisoformat(base_week).date()
+                compare_week = (base_date - timedelta(days=7)).isoformat()
+            except Exception:
+                compare_week = None
+
+        current = await get_user_stats(interaction.guild.id, base_week, interaction.user.id)
+        if not current:
+            await interaction.followup.send(
+                f"❌ No stats found for **{base_week}** ({week_range_text(base_week)}). Run **/swstats** first.",
+                ephemeral=True,
+            )
+            return
+
+        war_power, leadership, backup = current
+
+        def fmt(wp, lead, back) -> str:
+            return f"power **{float(wp):g}M**, leadership **{int(lead)}**, backup **{int(back)}**"
+
+        lines: List[str] = []
+        lines.append(f"**swstats comparison — {user_label(interaction.guild, interaction.user.id)}**")
+        lines.append(f"Base week **{base_week}** ({week_range_text(base_week)}): {fmt(war_power, leadership, backup)}")
+
+        if compare_week:
+            prev = await get_user_stats(interaction.guild.id, compare_week, interaction.user.id)
+            if prev:
+                p_wp, p_lead, p_back = prev
+                d_wp = float(war_power) - float(p_wp)
+                d_lead = int(leadership) - int(p_lead)
+                d_back = int(backup) - int(p_back)
+                lines.append(f"Compare week **{compare_week}** ({week_range_text(compare_week)}): {fmt(p_wp, p_lead, p_back)}")
+                lines.append(f"Δ vs {compare_week}: power **{d_wp:+.1f}M**, leadership **{d_lead:+d}**, backup **{d_back:+d}**")
+            else:
+                lines.append(f"No stats found for compare week **{compare_week}**.")
+        else:
+            lines.append("Compare week could not be determined. Provide `compare_week:` explicitly.")
+
+        if include_original:
+            orig = await get_stats_original(interaction.guild.id, base_week, interaction.user.id)
+            if orig:
+                o_wp, o_lead, o_back, o_ts = orig
+                d_wp2 = float(war_power) - float(o_wp)
+                d_lead2 = int(leadership) - int(o_lead)
+                d_back2 = int(backup) - int(o_back)
+                when = datetime.fromtimestamp(int(o_ts), TZ).strftime("%Y-%m-%d %H:%M %Z")
+                lines.append("")
+                lines.append(f"Original submission for **{base_week}** (saved {when}): {fmt(o_wp, o_lead, o_back)}")
+                lines.append(f"Δ vs original: power **{d_wp2:+.1f}M**, leadership **{d_lead2:+d}**, backup **{d_back2:+d}**")
+            else:
+                lines.append("")
+                lines.append("Original submission not available for that week (history starts after the update).")
+
+        await interaction.followup.send("\n".join(lines), ephemeral=True)
+
     @app_commands.command(name="resetmystats", description="Erase your weekly stats for the current week.")
     async def resetmystats(self, interaction: discord.Interaction):
         if interaction.guild is None:
@@ -673,6 +807,7 @@ class GameSubmissions(commands.Cog):
         lines = [
             "**Player commands**",
             f"- `/swstats` — submit weekly stats (power, leadership, backup minions) for **{week}** ({week_range_text(week)})",
+            f"- `/swstatscompare` — compare your stats vs prior week (optional week/compare_week/original)",
             f"- `/boss` — submit boss entry (run up to 2 times; use `slot:` to overwrite)",
             f"- `/mysubmission` — view what you’ve submitted this week",
             f"- `/resetmystats` — clear your stats this week",
@@ -912,7 +1047,7 @@ class GameSubmissions(commands.Cog):
             lines.append("**By Power (desc):**")
             for user_id, war_power, leadership, backup_minions, _ts in rows_sorted:
                 lines.append(
-                    f"- <@{user_id}> — power **{float(war_power):g}M**, leadership **{int(leadership)}**, backup **{int(backup_minions)}**"
+                    f"- {user_label(interaction.guild, user_id)} — power **{float(war_power):g}M**, leadership **{int(leadership)}**, backup **{int(backup_minions)}**"
                 )
 
         # Add missing section
@@ -1064,7 +1199,7 @@ class GameSubmissions(commands.Cog):
 
             per_boss_lines.setdefault(boss_level, [])
             per_boss_lines[boss_level].append(
-                f"<@{user_id}> (slot {slot}) — hits **{hits}**, cas **{casualties}**, dmg **{float(dmg_m):g}M**"
+                f"{user_label(interaction.guild, user_id)} (slot {slot}) — hits **{hits}**, cas **{casualties}**, dmg **{float(dmg_m):g}M**"
             )
 
         lines = [f"**Week Report: {week}** ({week_range_text(week)})"]
@@ -1144,21 +1279,21 @@ class GameSubmissions(commands.Cog):
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow([
-            "week_id", "week_range", "user_id", "user_mention",
+            "week_id", "week_range", "user_id", "display_name", "user_mention",
             "war_power_millions", "leadership", "backup_minions",
             "slot", "boss_level", "hits", "casualties", "damage_millions"
         ])
 
         for user_id, war_power, leadership, backup_minions, slot, boss_level, hits, casualties, dmg in rows:
             writer.writerow([
-                week, week_range_text(week), user_id, f"<@{user_id}>",
+                week, week_range_text(week), user_id, (interaction.guild.get_member(user_id).display_name if interaction.guild and interaction.guild.get_member(user_id) else ""), f"<@{user_id}>",
                 war_power, leadership, backup_minions,
                 slot, boss_level, hits, casualties, float(dmg)
             ])
 
         for user_id, war_power, leadership, backup_minions in stat_only:
             writer.writerow([
-                week, week_range_text(week), user_id, f"<@{user_id}>",
+                week, week_range_text(week), user_id, (interaction.guild.get_member(user_id).display_name if interaction.guild and interaction.guild.get_member(user_id) else ""), f"<@{user_id}>",
                 war_power, leadership, backup_minions,
                 "", "", "", "", ""
             ])
