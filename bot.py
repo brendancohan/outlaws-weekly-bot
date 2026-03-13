@@ -37,7 +37,7 @@ TZ = ZoneInfo("America/Chicago")
 
 # Boss constraints
 MIN_BOSS_LEVEL = 18
-MAX_BOSS_LEVEL = 24
+MAX_BOSS_LEVEL = 26
 MIN_HITS = 1
 MAX_HITS = 10
 MIN_DAMAGE_MILLIONS = 2.0
@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS boss_entries (
   week_id TEXT NOT NULL,
   user_id INTEGER NOT NULL,
   slot INTEGER NOT NULL,              -- 1 or 2
-  boss_level INTEGER NOT NULL,        -- 20-24
+  boss_level INTEGER NOT NULL,        -- 20-26
   hits INTEGER NOT NULL,              -- 1-10
   casualties INTEGER NOT NULL,        -- 0+
   damage_millions REAL NOT NULL,      -- decimals allowed
@@ -522,8 +522,8 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
 
 class BossModal(discord.ui.Modal):
     boss_level = discord.ui.TextInput(
-        label="Boss level (18-24)",
-        placeholder="Example: 24",
+        label="Boss level (18-26)",
+        placeholder="Example: 26",
         required=True,
         max_length=2,
     )
