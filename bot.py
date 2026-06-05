@@ -522,13 +522,13 @@ class StatsModal(discord.ui.Modal, title="Weekly Stats"):
 
 class BossModal(discord.ui.Modal):
     boss_level = discord.ui.TextInput(
-        label="Boss level (18-26)",
+        label="Boss level (18-30)",
         placeholder="Example: 26",
         required=True,
         max_length=2,
     )
     hits = discord.ui.TextInput(
-        label="Hits (1-10)",
+        label="Hits (1-12)",
         placeholder="Example: 3",
         required=True,
         max_length=2,
