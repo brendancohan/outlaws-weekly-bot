@@ -329,6 +329,7 @@ CREATE TABLE IF NOT EXISTS reminder_config (
   enabled INTEGER NOT NULL DEFAULT 0,
   channel_id INTEGER,
   kind TEXT NOT NULL DEFAULT 'both',
+  role_ids TEXT,
   first_day INTEGER NOT NULL DEFAULT 3,
   first_hour INTEGER NOT NULL DEFAULT 9,
   first_minute INTEGER NOT NULL DEFAULT 0,
@@ -354,6 +355,10 @@ CREATE TABLE IF NOT EXISTS reminder_runs (
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(CREATE_SQL)
+        async with db.execute("PRAGMA table_info(reminder_config)") as cur:
+            cols = {r[1] for r in await cur.fetchall()}
+        if "role_ids" not in cols:
+            await db.execute("ALTER TABLE reminder_config ADD COLUMN role_ids TEXT")
         await db.commit()
 
 
@@ -515,19 +520,29 @@ async def get_week_boss_totals(guild_id: int, week: str) -> list[tuple]:
             return await cur.fetchall()
 
 
-async def compute_expected_members(guild: discord.Guild, role_prefixes: list[str]) -> set[int]:
+async def compute_expected_members(
+    guild: discord.Guild,
+    role_prefixes: list[str],
+    role_ids: Optional[List[int]] = None,
+) -> set[int]:
     """
-    Expected submitters = members who have ANY role whose name starts with one of the prefixes.
+    Expected submitters = members who have ANY configured role ID (if set),
+    or ANY role whose name starts with one of the prefixes.
     """
-    prefixes_lower = [p.lower() for p in role_prefixes]
-
-    matching_roles = [
-        r for r in guild.roles
-        if any(r.name.lower().startswith(p) for p in prefixes_lower)
-    ]
-
-    if not matching_roles:
-        raise ValueError(f"No roles found matching prefixes: {', '.join(role_prefixes)}")
+    if role_ids:
+        matching_roles = [r for rid in role_ids if (r := guild.get_role(rid)) is not None]
+        if not matching_roles:
+            raise ValueError(
+                "None of the configured roster roles exist in this server. Re-select them in /week reminders."
+            )
+    else:
+        prefixes_lower = [p.lower() for p in role_prefixes]
+        matching_roles = [
+            r for r in guild.roles
+            if any(r.name.lower().startswith(p) for p in prefixes_lower)
+        ]
+        if not matching_roles:
+            raise ValueError(f"No roles found matching prefixes: {', '.join(role_prefixes)}")
 
     expected: set[int] = set()
     async for member in guild.fetch_members(limit=None):
@@ -539,6 +554,27 @@ async def compute_expected_members(guild: discord.Guild, role_prefixes: list[str
     return expected
 
 
+async def get_expected_roster(guild: discord.Guild) -> Tuple[set[int], str]:
+    cfg = await get_reminder_config(guild.id)
+    role_ids = cfg.get("role_ids") or []
+    expected = await compute_expected_members(guild, PLAYER_ROLE_PREFIXES, role_ids=role_ids)
+    if role_ids:
+        roster_desc = " ".join(f"<@&{rid}>" for rid in role_ids)
+    else:
+        roster_desc = ", ".join(f"`{p}*`" for p in PLAYER_ROLE_PREFIXES)
+    return expected, roster_desc
+
+
+def _parse_role_ids(raw: Optional[str]) -> List[int]:
+    if not raw:
+        return []
+    return [int(x) for x in str(raw).split(",") if x.strip().isdigit()]
+
+
+def _format_role_ids(role_ids: List[int]) -> str:
+    return ",".join(str(int(rid)) for rid in role_ids)
+
+
 def default_reminder_config(guild_id: int) -> dict:
     f_day, f_hr, f_min = DEFAULT_REMINDER_SLOTS["first"]
     l_day, l_hr, l_min = DEFAULT_REMINDER_SLOTS["last"]
@@ -548,6 +584,7 @@ def default_reminder_config(guild_id: int) -> dict:
         "enabled": False,
         "channel_id": None,
         "kind": "both",
+        "role_ids": [],
         "first_day": f_day,
         "first_hour": f_hr,
         "first_minute": f_min,
@@ -566,15 +603,16 @@ def _row_to_reminder_config(row: tuple) -> dict:
         "enabled": bool(row[1]),
         "channel_id": row[2],
         "kind": row[3],
-        "first_day": row[4],
-        "first_hour": row[5],
-        "first_minute": row[6],
-        "last_day": row[7],
-        "last_hour": row[8],
-        "last_minute": row[9],
-        "shame_day": row[10],
-        "shame_hour": row[11],
-        "shame_minute": row[12],
+        "role_ids": _parse_role_ids(row[4]),
+        "first_day": row[5],
+        "first_hour": row[6],
+        "first_minute": row[7],
+        "last_day": row[8],
+        "last_hour": row[9],
+        "last_minute": row[10],
+        "shame_day": row[11],
+        "shame_hour": row[12],
+        "shame_minute": row[13],
     }
 
 
@@ -582,7 +620,7 @@ async def get_reminder_config(guild_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             """
-            SELECT guild_id, enabled, channel_id, kind,
+            SELECT guild_id, enabled, channel_id, kind, role_ids,
                    first_day, first_hour, first_minute,
                    last_day, last_hour, last_minute,
                    shame_day, shame_hour, shame_minute
@@ -601,7 +639,7 @@ async def get_all_enabled_reminder_configs() -> List[dict]:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             """
-            SELECT guild_id, enabled, channel_id, kind,
+            SELECT guild_id, enabled, channel_id, kind, role_ids,
                    first_day, first_hour, first_minute,
                    last_day, last_hour, last_minute,
                    shame_day, shame_hour, shame_minute
@@ -619,17 +657,18 @@ async def upsert_reminder_config(cfg: dict) -> None:
         await db.execute(
             """
             INSERT INTO reminder_config (
-                guild_id, enabled, channel_id, kind,
+                guild_id, enabled, channel_id, kind, role_ids,
                 first_day, first_hour, first_minute,
                 last_day, last_hour, last_minute,
                 shame_day, shame_hour, shame_minute,
                 updated_ts
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(guild_id)
             DO UPDATE SET enabled=excluded.enabled,
                           channel_id=excluded.channel_id,
                           kind=excluded.kind,
+                          role_ids=excluded.role_ids,
                           first_day=excluded.first_day,
                           first_hour=excluded.first_hour,
                           first_minute=excluded.first_minute,
@@ -646,6 +685,7 @@ async def upsert_reminder_config(cfg: dict) -> None:
                 1 if cfg["enabled"] else 0,
                 cfg["channel_id"],
                 cfg["kind"],
+                _format_role_ids(cfg.get("role_ids") or []),
                 cfg["first_day"], cfg["first_hour"], cfg["first_minute"],
                 cfg["last_day"], cfg["last_hour"], cfg["last_minute"],
                 cfg["shame_day"], cfg["shame_hour"], cfg["shame_minute"],
@@ -690,7 +730,7 @@ async def clear_reminder_run(guild_id: int, week_id: str, slot_key: str) -> None
 async def compute_missing_for_kind(
     guild: discord.Guild, week: str, kind: str
 ) -> Tuple[List[int], set[int], set[int]]:
-    expected = await compute_expected_members(guild, PLAYER_ROLE_PREFIXES)
+    expected, _ = await get_expected_roster(guild)
     stats_submitters = await get_week_stats_submitters(guild.id, week)
     boss_submitters = await get_week_boss_submitters(guild.id, week)
 
@@ -982,6 +1022,9 @@ def build_reminder_config_embed(guild: Optional[discord.Guild], cfg: dict) -> di
     embed.add_field(name="Status", value=status_text, inline=True)
     embed.add_field(name="Channel", value=ch_text, inline=True)
     embed.add_field(name="Check Kind", value=f"`{cfg['kind']}`", inline=True)
+    role_ids = cfg.get("role_ids") or []
+    roles_text = " ".join(f"<@&{rid}>" for rid in role_ids) if role_ids else f"Default prefixes: `{', '.join(PLAYER_ROLE_PREFIXES)}*`"
+    embed.add_field(name="Roster Roles", value=roles_text, inline=False)
     embed.add_field(name="Timezone", value=f"`{TZ.key}`", inline=False)
     for slot_key in ("first", "last", "shame"):
         sched_str = format_schedule(
@@ -1081,6 +1124,19 @@ class ReminderConfigView(discord.ui.View):
         await upsert_reminder_config(self.cfg)
         await self._refresh(interaction)
 
+    @discord.ui.role_select(
+        placeholder="Select roster roles (multi-select)...",
+        min_values=0,
+        max_values=25,
+        row=1,
+    )
+    async def role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
+        if not await self._guard(interaction):
+            return
+        self.cfg["role_ids"] = [r.id for r in select.values]
+        await upsert_reminder_config(self.cfg)
+        await self._refresh(interaction)
+
     @discord.ui.select(
         placeholder="Select submission kind to check...",
         options=[
@@ -1090,7 +1146,7 @@ class ReminderConfigView(discord.ui.View):
         ],
         min_values=1,
         max_values=1,
-        row=1,
+        row=2,
     )
     async def kind_select(self, interaction: discord.Interaction, select: discord.ui.Select):
         if not await self._guard(interaction):
@@ -1099,7 +1155,7 @@ class ReminderConfigView(discord.ui.View):
         await upsert_reminder_config(self.cfg)
         await self._refresh(interaction)
 
-    @discord.ui.button(label="Enable", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Enable", style=discord.ButtonStyle.success, row=3)
     async def toggle_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._guard(interaction):
             return
@@ -1110,7 +1166,7 @@ class ReminderConfigView(discord.ui.View):
         await upsert_reminder_config(self.cfg)
         await self._refresh(interaction)
 
-    @discord.ui.button(label="Edit First", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label="Edit First", style=discord.ButtonStyle.secondary, row=3)
     async def edit_first_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._guard(interaction):
             return
@@ -1118,7 +1174,7 @@ class ReminderConfigView(discord.ui.View):
             ReminderScheduleModal("first", self.cfg, self.root_interaction or interaction)
         )
 
-    @discord.ui.button(label="Edit Last", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label="Edit Last", style=discord.ButtonStyle.secondary, row=3)
     async def edit_last_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._guard(interaction):
             return
@@ -1126,7 +1182,7 @@ class ReminderConfigView(discord.ui.View):
             ReminderScheduleModal("last", self.cfg, self.root_interaction or interaction)
         )
 
-    @discord.ui.button(label="Edit Wall of Shame", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label="Edit Wall of Shame", style=discord.ButtonStyle.secondary, row=3)
     async def edit_shame_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._guard(interaction):
             return
@@ -1437,13 +1493,8 @@ class GameSubmissions(commands.Cog):
 
         week = week or week_id_now()
 
-        # Expected roster (supports multiple prefixes if you implemented that)
-        try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
-            prefix_text = ", ".join(PLAYER_ROLE_PREFIXES)
-        except NameError:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIX)
-            prefix_text = PLAYER_ROLE_PREFIX
+        # Expected roster (configured roles or default prefixes)
+        expected, prefix_text = await get_expected_roster(interaction.guild)
 
         stats_submitters = await get_week_stats_submitters(interaction.guild.id, week)
         boss_submitters = await get_week_boss_submitters(interaction.guild.id, week)
@@ -1469,7 +1520,7 @@ class GameSubmissions(commands.Cog):
 
         lines = []
         lines.append(f"📌 **Weekly Dashboard — {week}** ({week_range_text(week)})")
-        lines.append(f"Expected roster (role prefixes): **{prefix_text}*** — **{len(expected)}** members")
+        lines.append(f"Expected roster: {prefix_text} — **{len(expected)}** members")
         lines.append("")
         lines.append(f"**Stats submitted:** {len(expected.intersection(stats_submitters))}/{len(expected)}  |  **Missing:** {len(stats_missing)}")
 
@@ -1531,7 +1582,7 @@ class GameSubmissions(commands.Cog):
         week = week or week_id_now()
 
         try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
+            expected, roster_desc = await get_expected_roster(interaction.guild)
         except ValueError as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
@@ -1550,7 +1601,7 @@ class GameSubmissions(commands.Cog):
 
         header = (
             f"**Week Status ({kind}): {week}** ({week_range_text(week)})\n"
-            f"Expected (roles `{PLAYER_ROLE_PREFIXES}*`): **{len(expected)}**\n"
+            f"Expected ({roster_desc}): **{len(expected)}**\n"
             f"Submitted ({kind}): **{len(submitted)}**\n"
             f"Missing ({kind}): **{len(missing)}**"
         )
@@ -1588,9 +1639,9 @@ class GameSubmissions(commands.Cog):
 
         week = week or week_id_now()
 
-        # Expected roster (based on Vanguard-B* roles)
+        # Expected roster (configured roles or default prefixes)
         try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
+            expected, _ = await get_expected_roster(interaction.guild)
         except ValueError as e:
             await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             return
@@ -1700,7 +1751,7 @@ class GameSubmissions(commands.Cog):
         await interaction.response.defer(ephemeral=True)
 
         try:
-            expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
+            expected, _ = await get_expected_roster(interaction.guild)
         except ValueError as e:
             await interaction.followup.send(f"❌ {e}", ephemeral=True)
             return

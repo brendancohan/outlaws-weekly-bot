@@ -140,6 +140,7 @@ def _install_stubs():
     ui_mod.View = _View
     ui_mod.TextInput = _TextInput
     ui_mod.channel_select = lambda **kwargs: (lambda fn: fn)
+    ui_mod.role_select = lambda **kwargs: (lambda fn: fn)
     ui_mod.select = lambda **kwargs: (lambda fn: fn)
     ui_mod.button = lambda **kwargs: (lambda fn: fn)
     discord_mod.ui = ui_mod
@@ -252,10 +253,90 @@ class TestReminders(unittest.TestCase):
         self.assertEqual(enabled[0]["channel_id"], 999)
 
         self.assertFalse(asyncio.run(bot.has_reminder_run(123, "2026-12-19", "first")))
+
+    def test_role_ids_persistence_and_roster_resolution(self):
+        cfg = asyncio.run(bot.get_reminder_config(123))
+        self.assertEqual(cfg["role_ids"], [])
+        cfg["role_ids"] = [10, 20]
+        asyncio.run(bot.upsert_reminder_config(cfg))
+        reloaded = asyncio.run(bot.get_reminder_config(123))
+        self.assertEqual(reloaded["role_ids"], [10, 20])
+
+        role_a = types.SimpleNamespace(id=10, name="Alpha")
+        role_b = types.SimpleNamespace(id=20, name="Beta")
+        role_other = types.SimpleNamespace(id=30, name="Guest")
+        role_prefix = types.SimpleNamespace(id=40, name="Vanguard-B1")
+
+        members = [
+            types.SimpleNamespace(id=1, bot=False, roles=[role_a]),
+            types.SimpleNamespace(id=2, bot=False, roles=[role_b]),
+            types.SimpleNamespace(id=3, bot=False, roles=[role_other]),
+            types.SimpleNamespace(id=4, bot=True, roles=[role_a]),
+            types.SimpleNamespace(id=5, bot=False, roles=[role_prefix]),
+        ]
+
+        class _FakeGuild:
+            roles = [role_a, role_b, role_other, role_prefix]
+
+            def get_role(self, rid):
+                return {r.id: r for r in self.roles}.get(rid)
+
+            async def fetch_members(self, limit=None):
+                for m in members:
+                    yield m
+
+        guild = _FakeGuild()
+        # Explicit multi-role selection
+        expected = asyncio.run(bot.compute_expected_members(guild, ["Vanguard-B"], role_ids=[10, 20]))
+        self.assertEqual(expected, {1, 2})
+
+        # Fallback to prefix when role_ids is empty
+        expected_fallback = asyncio.run(bot.compute_expected_members(guild, ["Vanguard-B"], role_ids=[]))
+        self.assertEqual(expected_fallback, {5})
         asyncio.run(bot.mark_reminder_run(123, "2026-12-19", "first"))
         self.assertTrue(asyncio.run(bot.has_reminder_run(123, "2026-12-19", "first")))
         asyncio.run(bot.clear_reminder_run(123, "2026-12-19", "first"))
         self.assertFalse(asyncio.run(bot.has_reminder_run(123, "2026-12-19", "first")))
+
+    def test_role_ids_persistence_and_roster_resolution(self):
+        cfg = asyncio.run(bot.get_reminder_config(123))
+        self.assertEqual(cfg["role_ids"], [])
+        cfg["role_ids"] = [10, 20]
+        asyncio.run(bot.upsert_reminder_config(cfg))
+        reloaded = asyncio.run(bot.get_reminder_config(123))
+        self.assertEqual(reloaded["role_ids"], [10, 20])
+
+        role_a = types.SimpleNamespace(id=10, name="Alpha")
+        role_b = types.SimpleNamespace(id=20, name="Beta")
+        role_other = types.SimpleNamespace(id=30, name="Guest")
+        role_prefix = types.SimpleNamespace(id=40, name="Vanguard-B1")
+
+        members = [
+            types.SimpleNamespace(id=1, bot=False, roles=[role_a]),
+            types.SimpleNamespace(id=2, bot=False, roles=[role_b]),
+            types.SimpleNamespace(id=3, bot=False, roles=[role_other]),
+            types.SimpleNamespace(id=4, bot=True, roles=[role_a]),
+            types.SimpleNamespace(id=5, bot=False, roles=[role_prefix]),
+        ]
+
+        class _FakeGuild:
+            roles = [role_a, role_b, role_other, role_prefix]
+
+            def get_role(self, rid):
+                return {r.id: r for r in self.roles}.get(rid)
+
+            async def fetch_members(self, limit=None):
+                for m in members:
+                    yield m
+
+        guild = _FakeGuild()
+        # Explicit multi-role selection
+        expected = asyncio.run(bot.compute_expected_members(guild, ["Vanguard-B"], role_ids=[10, 20]))
+        self.assertEqual(expected, {1, 2})
+
+        # Fallback to prefix when role_ids is empty
+        expected_fallback = asyncio.run(bot.compute_expected_members(guild, ["Vanguard-B"], role_ids=[]))
+        self.assertEqual(expected_fallback, {5})
 
     def test_send_scheduled_reminder_dm_vs_shame(self):
         channel = MagicMock(spec=discord.TextChannel)

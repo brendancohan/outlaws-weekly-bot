@@ -39,7 +39,7 @@ Officer commands are restricted to members with the role:
 | `/week current` | Show the current game week ID (Saturday–Friday cycle) |
 | `/week status kind:[stats\|boss\|both]` | Show who is missing submissions |
 | `/week remind kind:[stats\|boss\|both]` | Ping missing players in a channel |
-| `/week reminders` | Configure automatic reminders (channel + DM) and Friday Wall of Shame |
+| `/week reminders` | Configure automatic reminders (channel + DM), roster roles, and Friday Wall of Shame |
 | `/week report` | Boss totals + per-player breakdown |
 | `/week statsreport` | Stats-only report sorted by power + missing list |
 | `/week export` | Export all weekly data to CSV |
