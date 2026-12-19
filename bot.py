@@ -1,5 +1,6 @@
 import os
 import io
+import re
 import csv
 import time
 import asyncio
@@ -9,7 +10,7 @@ from datetime import datetime, timedelta
 import traceback
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 import aiosqlite
 
 # Optional .env loading (useful on Discloud if env vars are stored in a .env file)
@@ -26,14 +27,23 @@ except Exception:
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 DB_PATH = os.getenv("DB_PATH", "submissions.db").strip()
 
+raw_prefixes = os.getenv("PLAYER_ROLE_PREFIXES") or os.getenv("PLAYER_ROLE_PREFIX") or "Vanguard-B"
 PLAYER_ROLE_PREFIXES = [
-    p.strip() for p in os.getenv("PLAYER_ROLE_PREFIXES", "Vanguard-B").split(",")
+    p.strip() for p in raw_prefixes.split(",")
     if p.strip()
 ]
 
 OFFICER_ROLE_NAME = os.getenv("OFFICER_ROLE_NAME", "Outlaws Managers").strip()
 
-TZ = ZoneInfo("America/Chicago")
+TZ = ZoneInfo(os.getenv("TIMEZONE", "America/New_York").strip())
+
+DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+DEFAULT_REMINDER_SLOTS = {
+    "first": (3, 9, 0),    # Thursday 09:00 (Channel ping + DM)
+    "last": (3, 20, 0),    # Thursday 20:00 (Channel ping + DM)
+    "shame": (4, 9, 0),    # Friday 09:00 (Channel ping only, no DM)
+}
+REMINDER_CATCHUP_MINUTES = 15
 
 # Boss constraints
 MIN_BOSS_LEVEL = 18
@@ -89,6 +99,65 @@ def week_range_text(week_id: str) -> str:
         return f"Sat {start.date().isoformat()} → Fri {end}"
     except Exception:
         return "Sat → Fri"
+
+
+_WEEKDAY_ALIASES = {
+    "mon": 0, "monday": 0,
+    "tue": 1, "tues": 1, "tuesday": 1,
+    "wed": 2, "wednesday": 2,
+    "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+    "fri": 4, "friday": 4,
+    "sat": 5, "saturday": 5,
+    "sun": 6, "sunday": 6,
+}
+
+
+def parse_weekday(text: str) -> int:
+    key = str(text).strip().lower()
+    if key in _WEEKDAY_ALIASES:
+        return _WEEKDAY_ALIASES[key]
+    raise ValueError("Day must be a weekday name or abbreviation (e.g. Thursday, Thu, Friday, Fri).")
+
+
+def parse_time_hm(text: str) -> Tuple[int, int]:
+    raw = str(text).strip().lower()
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", raw)
+    if not m:
+        m4 = re.fullmatch(r"(\d{2})(\d{2})", raw)
+        if not m4:
+            raise ValueError("Time must be like 09:00, 20:00, 0900, 8:00 PM, or 8pm.")
+        hour, minute = int(m4.group(1)), int(m4.group(2))
+        ampm = None
+    else:
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        ampm = m.group(3)
+
+    if ampm:
+        if not (1 <= hour <= 12):
+            raise ValueError("12-hour time must have an hour between 1 and 12.")
+        if ampm == "am":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = 12 if hour == 12 else hour + 12
+
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("Time must be between 00:00 and 23:59.")
+    return hour, minute
+
+
+def format_schedule(weekday: int, hour: int, minute: int) -> str:
+    day = DAY_NAMES[weekday]
+    dt = datetime(2026, 1, 1, hour, minute, tzinfo=TZ)
+    ampm = dt.strftime("%I:%M %p").lstrip("0")
+    return f"{day} at {ampm} ({hour:02d}:{minute:02d})"
+
+
+def scheduled_dt_for_week(week_id: str, weekday: int, hour: int, minute: int) -> datetime:
+    start = datetime.fromisoformat(week_id).replace(tzinfo=TZ, hour=0, minute=0, second=0, microsecond=0)
+    offset_days = (weekday - 5) % 7
+    target_date = (start + timedelta(days=offset_days)).date()
+    return datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=TZ)
 
 
 def parse_int(name: str, s: str) -> int:
@@ -254,6 +323,31 @@ ON boss_entries (guild_id, week_id, boss_level);
 
 CREATE INDEX IF NOT EXISTS idx_entries_by_week_user
 ON boss_entries (guild_id, week_id, user_id);
+
+CREATE TABLE IF NOT EXISTS reminder_config (
+  guild_id INTEGER PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  channel_id INTEGER,
+  kind TEXT NOT NULL DEFAULT 'both',
+  first_day INTEGER NOT NULL DEFAULT 3,
+  first_hour INTEGER NOT NULL DEFAULT 9,
+  first_minute INTEGER NOT NULL DEFAULT 0,
+  last_day INTEGER NOT NULL DEFAULT 3,
+  last_hour INTEGER NOT NULL DEFAULT 20,
+  last_minute INTEGER NOT NULL DEFAULT 0,
+  shame_day INTEGER NOT NULL DEFAULT 4,
+  shame_hour INTEGER NOT NULL DEFAULT 9,
+  shame_minute INTEGER NOT NULL DEFAULT 0,
+  updated_ts INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reminder_runs (
+  guild_id INTEGER NOT NULL,
+  week_id TEXT NOT NULL,
+  slot_key TEXT NOT NULL,
+  sent_ts INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, week_id, slot_key)
+);
 """
 
 
@@ -445,6 +539,271 @@ async def compute_expected_members(guild: discord.Guild, role_prefixes: list[str
     return expected
 
 
+def default_reminder_config(guild_id: int) -> dict:
+    f_day, f_hr, f_min = DEFAULT_REMINDER_SLOTS["first"]
+    l_day, l_hr, l_min = DEFAULT_REMINDER_SLOTS["last"]
+    s_day, s_hr, s_min = DEFAULT_REMINDER_SLOTS["shame"]
+    return {
+        "guild_id": guild_id,
+        "enabled": False,
+        "channel_id": None,
+        "kind": "both",
+        "first_day": f_day,
+        "first_hour": f_hr,
+        "first_minute": f_min,
+        "last_day": l_day,
+        "last_hour": l_hr,
+        "last_minute": l_min,
+        "shame_day": s_day,
+        "shame_hour": s_hr,
+        "shame_minute": s_min,
+    }
+
+
+def _row_to_reminder_config(row: tuple) -> dict:
+    return {
+        "guild_id": row[0],
+        "enabled": bool(row[1]),
+        "channel_id": row[2],
+        "kind": row[3],
+        "first_day": row[4],
+        "first_hour": row[5],
+        "first_minute": row[6],
+        "last_day": row[7],
+        "last_hour": row[8],
+        "last_minute": row[9],
+        "shame_day": row[10],
+        "shame_hour": row[11],
+        "shame_minute": row[12],
+    }
+
+
+async def get_reminder_config(guild_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            """
+            SELECT guild_id, enabled, channel_id, kind,
+                   first_day, first_hour, first_minute,
+                   last_day, last_hour, last_minute,
+                   shame_day, shame_hour, shame_minute
+            FROM reminder_config
+            WHERE guild_id=?
+            """,
+            (guild_id,),
+        ) as cur:
+            row = await cur.fetchone()
+    if row is None:
+        return default_reminder_config(guild_id)
+    return _row_to_reminder_config(row)
+
+
+async def get_all_enabled_reminder_configs() -> List[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            """
+            SELECT guild_id, enabled, channel_id, kind,
+                   first_day, first_hour, first_minute,
+                   last_day, last_hour, last_minute,
+                   shame_day, shame_hour, shame_minute
+            FROM reminder_config
+            WHERE enabled=1 AND channel_id IS NOT NULL
+            """
+        ) as cur:
+            rows = await cur.fetchall()
+    return [_row_to_reminder_config(r) for r in rows]
+
+
+async def upsert_reminder_config(cfg: dict) -> None:
+    ts = now_ts()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO reminder_config (
+                guild_id, enabled, channel_id, kind,
+                first_day, first_hour, first_minute,
+                last_day, last_hour, last_minute,
+                shame_day, shame_hour, shame_minute,
+                updated_ts
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id)
+            DO UPDATE SET enabled=excluded.enabled,
+                          channel_id=excluded.channel_id,
+                          kind=excluded.kind,
+                          first_day=excluded.first_day,
+                          first_hour=excluded.first_hour,
+                          first_minute=excluded.first_minute,
+                          last_day=excluded.last_day,
+                          last_hour=excluded.last_hour,
+                          last_minute=excluded.last_minute,
+                          shame_day=excluded.shame_day,
+                          shame_hour=excluded.shame_hour,
+                          shame_minute=excluded.shame_minute,
+                          updated_ts=excluded.updated_ts
+            """,
+            (
+                cfg["guild_id"],
+                1 if cfg["enabled"] else 0,
+                cfg["channel_id"],
+                cfg["kind"],
+                cfg["first_day"], cfg["first_hour"], cfg["first_minute"],
+                cfg["last_day"], cfg["last_hour"], cfg["last_minute"],
+                cfg["shame_day"], cfg["shame_hour"], cfg["shame_minute"],
+                ts,
+            ),
+        )
+        await db.commit()
+
+
+async def has_reminder_run(guild_id: int, week_id: str, slot_key: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT 1 FROM reminder_runs WHERE guild_id=? AND week_id=? AND slot_key=?",
+            (guild_id, week_id, slot_key),
+        ) as cur:
+            return (await cur.fetchone()) is not None
+
+
+async def mark_reminder_run(guild_id: int, week_id: str, slot_key: str) -> None:
+    ts = now_ts()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO reminder_runs (guild_id, week_id, slot_key, sent_ts)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(guild_id, week_id, slot_key) DO NOTHING
+            """,
+            (guild_id, week_id, slot_key, ts),
+        )
+        await db.commit()
+
+
+async def clear_reminder_run(guild_id: int, week_id: str, slot_key: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM reminder_runs WHERE guild_id=? AND week_id=? AND slot_key=?",
+            (guild_id, week_id, slot_key),
+        )
+        await db.commit()
+
+
+async def compute_missing_for_kind(
+    guild: discord.Guild, week: str, kind: str
+) -> Tuple[List[int], set[int], set[int]]:
+    expected = await compute_expected_members(guild, PLAYER_ROLE_PREFIXES)
+    stats_submitters = await get_week_stats_submitters(guild.id, week)
+    boss_submitters = await get_week_boss_submitters(guild.id, week)
+
+    if kind == "stats":
+        submitted = expected.intersection(stats_submitters)
+    elif kind == "boss":
+        submitted = expected.intersection(boss_submitters)
+    else:
+        submitted = expected.intersection(stats_submitters).intersection(boss_submitters)
+
+    missing = sorted(expected.difference(submitted))
+    return missing, stats_submitters, boss_submitters
+
+
+def _chunk_text_lines(header: str, items: List[str], limit: int = 1900) -> List[str]:
+    chunks: List[str] = []
+    current = ""
+    for item in items:
+        prefix = header + "\n" if not chunks else ""
+        if len(prefix) + len(current) + len(item) + 1 > limit:
+            if current.strip():
+                chunks.append((header + "\n" if not chunks else "") + current.strip())
+            current = item + " "
+        else:
+            current += item + " "
+    if current.strip():
+        chunks.append((header + "\n" if not chunks else "") + current.strip())
+    return chunks
+
+
+async def send_scheduled_reminder(
+    guild: discord.Guild, cfg: dict, week: str, slot_key: str
+) -> Tuple[int, int, int]:
+    """
+    Sends channel pings for missing members, and DMs for 'first'/'last' (never for 'shame').
+    Returns (missing_count, dm_sent, dm_failed).
+    """
+    channel_id = cfg.get("channel_id")
+    if not channel_id:
+        return 0, 0, 0
+
+    channel = guild.get_channel(channel_id)
+    if channel is None:
+        try:
+            channel = await guild.fetch_channel(channel_id)
+        except Exception:
+            return 0, 0, 0
+
+    if not isinstance(channel, discord.TextChannel):
+        return 0, 0, 0
+
+    kind = cfg.get("kind", "both")
+    missing, _stats_sub, _boss_sub = await compute_missing_for_kind(guild, week, kind)
+    if not missing:
+        return 0, 0, 0
+
+    if kind == "stats":
+        prompt = "Please run **/swstats**"
+    elif kind == "boss":
+        prompt = "Please run **/boss** (up to 2 entries)"
+    else:
+        prompt = "Please run **/swstats** and **/boss**"
+
+    if slot_key == "first":
+        header = (
+            f"📣 **Weekly First Reminder — {week}** ({week_range_text(week)})\n"
+            f"{prompt} if you haven’t yet.\n\n"
+            f"**Missing ({kind}) ({len(missing)}):**"
+        )
+    elif slot_key == "last":
+        header = (
+            f"⏰ **Final Weekly Reminder — {week}** ({week_range_text(week)})\n"
+            f"{prompt} as soon as possible before the week closes!\n\n"
+            f"**Missing ({kind}) ({len(missing)}):**"
+        )
+    else:
+        header = (
+            f"🔔 **Wall of Shame — {week}** ({week_range_text(week)})\n"
+            f"The following members have still not submitted ({kind}):\n\n"
+            f"**Missing ({len(missing)}):**"
+        )
+
+    mentions = [f"<@{uid}>" for uid in missing]
+    for msg_text in _chunk_text_lines(header, mentions):
+        await channel.send(msg_text)
+
+    if slot_key == "shame":
+        return len(missing), 0, 0
+
+    dm_sent = 0
+    dm_failed = 0
+    dm_text = (
+        f"👋 Reminder from **{guild.name}** for week **{week}** ({week_range_text(week)}):\n"
+        f"You are missing your weekly submission ({kind}). {prompt} in the server."
+    )
+    for uid in missing:
+        member = guild.get_member(uid)
+        if member is None:
+            try:
+                member = await guild.fetch_member(uid)
+            except Exception:
+                dm_failed += 1
+                continue
+        try:
+            await member.send(dm_text)
+            dm_sent += 1
+        except (discord.Forbidden, discord.HTTPException):
+            dm_failed += 1
+        await asyncio.sleep(0.5)
+
+    return len(missing), dm_sent, dm_failed
+
+
 
 def parse_boss_entry(boss_text: str, hits_text: str, casualties_text: str, damage_text: str) -> Tuple[int, int, int, float]:
     boss_level = parse_int("Boss level", boss_text)
@@ -603,6 +962,177 @@ class BossModal(discord.ui.Modal):
             f"If any of this appears incorrect, run **/resetmybosses** and re-enter the info.",
             ephemeral=True
         )
+
+
+SLOT_LABELS = {
+    "first": "First Reminder (Channel + DM)",
+    "last": "Last Reminder (Channel + DM)",
+    "shame": "Wall of Shame (Channel only, no DM)",
+}
+
+
+def build_reminder_config_embed(guild: Optional[discord.Guild], cfg: dict) -> discord.Embed:
+    status_text = "✅ Enabled" if cfg["enabled"] else "⏸️ Disabled"
+    ch_text = f"<#{cfg['channel_id']}>" if cfg["channel_id"] else "*Not set*"
+    embed = discord.Embed(
+        title="Automatic Weekly Reminders",
+        description="Configure scheduled reminders and the Friday Wall of Shame.",
+        color=discord.Color.green() if cfg["enabled"] else discord.Color.orange(),
+    )
+    embed.add_field(name="Status", value=status_text, inline=True)
+    embed.add_field(name="Channel", value=ch_text, inline=True)
+    embed.add_field(name="Check Kind", value=f"`{cfg['kind']}`", inline=True)
+    embed.add_field(name="Timezone", value=f"`{TZ.key}`", inline=False)
+    for slot_key in ("first", "last", "shame"):
+        sched_str = format_schedule(
+            cfg[f"{slot_key}_day"],
+            cfg[f"{slot_key}_hour"],
+            cfg[f"{slot_key}_minute"],
+        )
+        embed.add_field(name=SLOT_LABELS[slot_key], value=sched_str, inline=False)
+    return embed
+
+
+class ReminderScheduleModal(discord.ui.Modal):
+    day_input = discord.ui.TextInput(
+        label="Day of week",
+        placeholder="e.g. Thursday, Thu, Friday, Fri",
+        required=True,
+        max_length=12,
+    )
+    time_input = discord.ui.TextInput(
+        label="Time (Eastern / configured timezone)",
+        placeholder="e.g. 09:00, 20:00, 8:00 PM",
+        required=True,
+        max_length=12,
+    )
+
+    def __init__(self, slot_key: str, cfg: dict, parent_interaction: discord.Interaction):
+        super().__init__(title=f"Edit {SLOT_LABELS[slot_key][:32]}")
+        self.slot_key = slot_key
+        self.cfg = dict(cfg)
+        self.parent_interaction = parent_interaction
+        self.day_input.default = DAY_NAMES[cfg[f"{slot_key}_day"]]
+        self.time_input.default = f"{cfg[f'{slot_key}_hour']:02d}:{cfg[f'{slot_key}_minute']:02d}"
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.guild is None or not is_officer(interaction):
+            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
+            return
+        try:
+            weekday = parse_weekday(self.day_input.value)
+            hour, minute = parse_time_hm(self.time_input.value)
+        except ValueError as e:
+            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            return
+
+        self.cfg[f"{self.slot_key}_day"] = weekday
+        self.cfg[f"{self.slot_key}_hour"] = hour
+        self.cfg[f"{self.slot_key}_minute"] = minute
+        await upsert_reminder_config(self.cfg)
+        await clear_reminder_run(interaction.guild.id, week_id_now(), self.slot_key)
+
+        embed = build_reminder_config_embed(interaction.guild, self.cfg)
+        view = ReminderConfigView(self.cfg, self.parent_interaction)
+        await interaction.response.send_message(
+            f"✅ Updated **{SLOT_LABELS[self.slot_key]}** to **{format_schedule(weekday, hour, minute)}**.",
+            ephemeral=True,
+        )
+        try:
+            await self.parent_interaction.edit_original_response(embed=embed, view=view)
+        except Exception:
+            pass
+
+
+class ReminderConfigView(discord.ui.View):
+    def __init__(self, cfg: dict, root_interaction: Optional[discord.Interaction] = None):
+        super().__init__(timeout=300)
+        self.cfg = dict(cfg)
+        self.root_interaction = root_interaction
+        self.toggle_btn.label = "Disable" if self.cfg["enabled"] else "Enable"
+        self.toggle_btn.style = discord.ButtonStyle.danger if self.cfg["enabled"] else discord.ButtonStyle.success
+
+    async def _guard(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+            return False
+        if not is_officer(interaction):
+            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
+            return False
+        return True
+
+    async def _refresh(self, interaction: discord.Interaction):
+        self.toggle_btn.label = "Disable" if self.cfg["enabled"] else "Enable"
+        self.toggle_btn.style = discord.ButtonStyle.danger if self.cfg["enabled"] else discord.ButtonStyle.success
+        embed = build_reminder_config_embed(interaction.guild, self.cfg)
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.channel_select(
+        placeholder="Select reminder channel...",
+        channel_types=[discord.ChannelType.text],
+        min_values=1,
+        max_values=1,
+        row=0,
+    )
+    async def channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
+        if not await self._guard(interaction):
+            return
+        self.cfg["channel_id"] = select.values[0].id
+        await upsert_reminder_config(self.cfg)
+        await self._refresh(interaction)
+
+    @discord.ui.select(
+        placeholder="Select submission kind to check...",
+        options=[
+            discord.SelectOption(label="Both (Stats + Boss)", value="both"),
+            discord.SelectOption(label="Stats only", value="stats"),
+            discord.SelectOption(label="Boss only", value="boss"),
+        ],
+        min_values=1,
+        max_values=1,
+        row=1,
+    )
+    async def kind_select(self, interaction: discord.Interaction, select: discord.ui.Select):
+        if not await self._guard(interaction):
+            return
+        self.cfg["kind"] = select.values[0]
+        await upsert_reminder_config(self.cfg)
+        await self._refresh(interaction)
+
+    @discord.ui.button(label="Enable", style=discord.ButtonStyle.success, row=2)
+    async def toggle_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._guard(interaction):
+            return
+        if not self.cfg["enabled"] and not self.cfg.get("channel_id"):
+            await interaction.response.send_message("❌ Please select a reminder channel first.", ephemeral=True)
+            return
+        self.cfg["enabled"] = not self.cfg["enabled"]
+        await upsert_reminder_config(self.cfg)
+        await self._refresh(interaction)
+
+    @discord.ui.button(label="Edit First", style=discord.ButtonStyle.secondary, row=2)
+    async def edit_first_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._guard(interaction):
+            return
+        await interaction.response.send_modal(
+            ReminderScheduleModal("first", self.cfg, self.root_interaction or interaction)
+        )
+
+    @discord.ui.button(label="Edit Last", style=discord.ButtonStyle.secondary, row=2)
+    async def edit_last_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._guard(interaction):
+            return
+        await interaction.response.send_modal(
+            ReminderScheduleModal("last", self.cfg, self.root_interaction or interaction)
+        )
+
+    @discord.ui.button(label="Edit Wall of Shame", style=discord.ButtonStyle.secondary, row=2)
+    async def edit_shame_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._guard(interaction):
+            return
+        await interaction.response.send_modal(
+            ReminderScheduleModal("shame", self.cfg, self.root_interaction or interaction)
+        )
         
 
 # =========================
@@ -614,6 +1144,42 @@ StatusKind = Literal["stats", "boss", "both"]
 class GameSubmissions(commands.Cog):
     def __init__(self, bot_: commands.Bot):
         self.bot = bot_
+
+    @tasks.loop(minutes=1)
+    async def reminder_loop(self):
+        now = datetime.now(TZ)
+        week = week_id_now()
+        configs = await get_all_enabled_reminder_configs()
+
+        for cfg in configs:
+            guild = self.bot.get_guild(cfg["guild_id"])
+            if guild is None:
+                continue
+            for slot_key in ("first", "last", "shame"):
+                try:
+                    sched = scheduled_dt_for_week(
+                        week,
+                        cfg[f"{slot_key}_day"],
+                        cfg[f"{slot_key}_hour"],
+                        cfg[f"{slot_key}_minute"],
+                    )
+                    if sched <= now < sched + timedelta(minutes=REMINDER_CATCHUP_MINUTES):
+                        if await has_reminder_run(guild.id, week, slot_key):
+                            continue
+                        await mark_reminder_run(guild.id, week, slot_key)
+                        missing_cnt, dm_sent, dm_failed = await send_scheduled_reminder(guild, cfg, week, slot_key)
+                        print(
+                            f"[reminder_loop] guild={guild.id} week={week} slot={slot_key} "
+                            f"missing={missing_cnt} dm_sent={dm_sent} dm_failed={dm_failed}",
+                            flush=True,
+                        )
+                except Exception as e:
+                    print(f"[reminder_loop] error guild={guild.id} slot={slot_key}: {e!r}", flush=True)
+                    traceback.print_exc()
+
+    @reminder_loop.before_loop
+    async def before_reminder_loop(self):
+        await self.bot.wait_until_ready()
 
     # -------- Player commands --------
     @app_commands.command(name="swstats", description="Submit your weekly stats (power, leadership, backup minions).")
@@ -820,6 +1386,7 @@ class GameSubmissions(commands.Cog):
                 "- `/week current` — show current game week id and range",
                 "- `/week status kind:[stats|boss|both]` — who is missing",
                 "- `/week remind kind:[stats|boss|both] [channel] [note]` — ping missing players",
+                "- `/week reminders` — configure automatic reminders & Wall of Shame schedule",
                 "- `/week statsreport` — stats only sorted by power + missing list",
                 "- `/week dashboard` — at-a-glance weekly status board (missing + totals)",
                 "- `/week report` — totals by boss + player lines",
@@ -1083,6 +1650,20 @@ class GameSubmissions(commands.Cog):
             await interaction.response.send_message(text, ephemeral=True)
 
     
+    @week_group.command(name="reminders", description="Configure automatic reminders and Wall of Shame schedule.")
+    async def week_reminders(self, interaction: discord.Interaction):
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+            return
+        if not is_officer(interaction):
+            await interaction.response.send_message(f"❌ Requires **{OFFICER_ROLE_NAME}** role.", ephemeral=True)
+            return
+
+        cfg = await get_reminder_config(interaction.guild.id)
+        embed = build_reminder_config_embed(interaction.guild, cfg)
+        view = ReminderConfigView(cfg, interaction)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+
     @week_group.command(name="remind", description="Ping missing players to submit (stats/boss/both).")
     @app_commands.describe(
         kind="Which requirement to remind: stats, boss, or both",
@@ -1116,10 +1697,12 @@ class GameSubmissions(commands.Cog):
             await interaction.response.send_message("❌ Could not determine a text channel to post in.", ephemeral=True)
             return
 
+        await interaction.response.defer(ephemeral=True)
+
         try:
             expected = await compute_expected_members(interaction.guild, PLAYER_ROLE_PREFIXES)
         except ValueError as e:
-            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            await interaction.followup.send(f"❌ {e}", ephemeral=True)
             return
 
         stats_submitters = await get_week_stats_submitters(interaction.guild.id, week)
@@ -1138,7 +1721,7 @@ class GameSubmissions(commands.Cog):
         missing = sorted(expected.difference(submitted))
 
         if not missing:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"✅ Nobody is missing ({kind}) for **{week}** ({week_range_text(week)}).",
                 ephemeral=True,
             )
@@ -1167,7 +1750,7 @@ class GameSubmissions(commands.Cog):
         for extra in chunks[1:]:
             await channel.send(extra)
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"✅ Reminder posted in {channel.mention} for **{week}** ({kind}). Missing pinged: **{len(missing)}**",
             ephemeral=True,
         )
@@ -1336,6 +1919,9 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 @bot.event
 async def on_ready():
     await init_db()
+    cog = bot.get_cog("GameSubmissions")
+    if isinstance(cog, GameSubmissions) and not cog.reminder_loop.is_running():
+        cog.reminder_loop.start()
     try:
         synced = await bot.tree.sync()
         print(f"Synced {len(synced)} commands.")

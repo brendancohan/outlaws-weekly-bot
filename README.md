@@ -39,6 +39,7 @@ Officer commands are restricted to members with the role:
 | `/week current` | Show the current game week ID (Saturday–Friday cycle) |
 | `/week status kind:[stats\|boss\|both]` | Show who is missing submissions |
 | `/week remind kind:[stats\|boss\|both]` | Ping missing players in a channel |
+| `/week reminders` | Configure automatic reminders (channel + DM) and Friday Wall of Shame |
 | `/week report` | Boss totals + per-player breakdown |
 | `/week statsreport` | Stats-only report sorted by power + missing list |
 | `/week export` | Export all weekly data to CSV |
@@ -50,7 +51,11 @@ Officer commands are restricted to members with the role:
 
 Species War weeks run on a **Saturday → Friday** schedule.
 
-- New week begins **Saturday 00:00 America/Chicago**
+- New week begins **Saturday 00:00 America/New_York** (configurable via `TIMEZONE`)
+- Default automatic reminders (`America/New_York`, configurable via `/week reminders`):
+  - **First Reminder:** Thursday 09:00 (channel ping + DM)
+  - **Last Reminder:** Thursday 20:00 (channel ping + DM)
+  - **Wall of Shame:** Friday 09:00 (channel ping only, no DM)
 - Week ID is stored as the Saturday start date:
 
 Example:
