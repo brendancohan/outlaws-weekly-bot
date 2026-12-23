@@ -139,8 +139,10 @@ def _install_stubs():
     ui_mod.Modal = _Modal
     ui_mod.View = _View
     ui_mod.TextInput = _TextInput
-    ui_mod.channel_select = lambda **kwargs: (lambda fn: fn)
-    ui_mod.role_select = lambda **kwargs: (lambda fn: fn)
+    ui_mod.ChannelSelect = object
+    ui_mod.RoleSelect = object
+    ui_mod.Select = object
+    ui_mod.Button = object
     ui_mod.select = lambda **kwargs: (lambda fn: fn)
     ui_mod.button = lambda **kwargs: (lambda fn: fn)
     discord_mod.ui = ui_mod

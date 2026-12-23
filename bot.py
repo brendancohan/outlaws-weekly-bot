@@ -1110,7 +1110,8 @@ class ReminderConfigView(discord.ui.View):
         embed = build_reminder_config_embed(interaction.guild, self.cfg)
         await interaction.response.edit_message(embed=embed, view=self)
 
-    @discord.ui.channel_select(
+    @discord.ui.select(
+        cls=discord.ui.ChannelSelect,
         placeholder="Select reminder channel...",
         channel_types=[discord.ChannelType.text],
         min_values=1,
@@ -1124,7 +1125,8 @@ class ReminderConfigView(discord.ui.View):
         await upsert_reminder_config(self.cfg)
         await self._refresh(interaction)
 
-    @discord.ui.role_select(
+    @discord.ui.select(
+        cls=discord.ui.RoleSelect,
         placeholder="Select roster roles (multi-select)...",
         min_values=0,
         max_values=25,
